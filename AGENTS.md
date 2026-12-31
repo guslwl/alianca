@@ -4,7 +4,7 @@ Shared instructions and durable repository conventions for all AI coding agents 
 
 ## Project Overview
 
-**Pacto** is a shared responsibility web application for achieving goals, built with Next.js (App Router), React, and TypeScript.
+**Aliança** is a shared responsibility web application for achieving goals, built with Next.js (App Router), React, and TypeScript.
 
 ## Architecture & Configuration
 
