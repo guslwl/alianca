@@ -59,4 +59,9 @@ jobs:
 
       - run: npm ci
 
+      - run: npm run services:up
+
       - run: npm test
+
+      - if: always()
+        run: npm run services:down
