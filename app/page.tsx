@@ -3,7 +3,10 @@ import { ConfettiCelebration } from "@/app/components/ConfettiCelebration";
 export default function Home() {
   return (
     <main className="construction-page">
-      <section className="construction-card" aria-labelledby="construction-heading">
+      <section
+        className="construction-card"
+        aria-labelledby="construction-heading"
+      >
         <header className="brand-header">
           <div className="brand-emblem" aria-hidden="true">
             <svg
@@ -39,8 +42,8 @@ export default function Home() {
         <hr className="construction-divider" aria-hidden="true" />
 
         <p className="construction-message">
-          Estamos neste exato momento construindo a Alianca, um lugar para você e
-          quem você se importa melhorarem juntos
+          Estamos neste exato momento construindo a Alianca, um lugar para você
+          e quem você se importa melhorarem juntos
         </p>
 
         <ConfettiCelebration />
