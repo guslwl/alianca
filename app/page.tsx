@@ -36,7 +36,7 @@ export default function Home() {
         </header>
 
         <h1 id="construction-heading" className="construction-title">
-          Em Construção
+          Em Manutenção
         </h1>
 
         <hr className="construction-divider" aria-hidden="true" />
