@@ -151,9 +151,14 @@ describe("Next.js production server", () => {
   it('returns 200 and renders "Em Construção" on the home page', async () => {
     const response = await fetch(`${baseUrl}/`);
     const html = await response.text();
+    const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    const visibleBody = (bodyMatch?.[1] ?? "").replace(
+      /<script\b[^>]*>[\s\S]*?<\/script>/gi,
+      "",
+    );
 
     expect(response.status).toBe(200);
-    expect(html).toContain("Em Construção");
+    expect(visibleBody).toContain("Em Construção");
   });
 
   it("returns 404 for a non-existent route", async () => {
