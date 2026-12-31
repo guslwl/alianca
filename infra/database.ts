@@ -22,12 +22,56 @@ function getSSLConfig(): ClientConfig["ssl"] {
   return undefined;
 }
 
-function getClientConfig(): ClientConfig {
-  const ssl = getSSLConfig();
+export function normalizeDatabaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
 
-  if (process.env.POSTGRES_HOST) {
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    throw new Error(
+      "Invalid DATABASE_URL: value must not be wrapped in quotes and must start with postgres:// or postgresql://.",
+    );
+  }
+
+  if (/^psql\s+/i.test(trimmed)) {
+    throw new Error(
+      "Invalid DATABASE_URL: remove the leading 'psql' command; value must start with postgres:// or postgresql://.",
+    );
+  }
+
+  if (/^DATABASE_URL\s*=/i.test(trimmed)) {
+    throw new Error(
+      "Invalid DATABASE_URL: remove the leading 'DATABASE_URL=' prefix; value must start with postgres:// or postgresql://.",
+    );
+  }
+
+  if (!/^postgres(?:ql)?:\/\//i.test(trimmed)) {
+    throw new Error(
+      "Invalid DATABASE_URL: value must start with postgres:// or postgresql://.",
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(
+      "Invalid DATABASE_URL: malformed URL (ensure special characters in credentials are percent-encoded).",
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new Error("Invalid DATABASE_URL: hostname is missing.");
+  }
+
+  return trimmed;
+}
+
+export function getClientConfig(): ClientConfig {
+  const ssl = getSSLConfig();
+  const postgresHost = process.env.POSTGRES_HOST?.trim();
+
+  if (postgresHost) {
     return {
-      host: process.env.POSTGRES_HOST,
+      host: postgresHost,
       port: Number(process.env.POSTGRES_PORT || 5432),
       user: process.env.POSTGRES_USER,
       database: process.env.POSTGRES_DB,
@@ -36,9 +80,10 @@ function getClientConfig(): ClientConfig {
     };
   }
 
-  if (process.env.DATABASE_URL) {
+  const databaseUrl = process.env.DATABASE_URL?.trim();
+  if (databaseUrl) {
     return {
-      connectionString: process.env.DATABASE_URL,
+      connectionString: normalizeDatabaseUrl(databaseUrl),
       ssl,
     };
   }
