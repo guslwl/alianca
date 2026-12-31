@@ -23,6 +23,7 @@ Shared instructions and durable repository conventions for all AI coding agents 
 - `npm run lint` — Run ESLint across the repository.
 - `npm run format` — Format files with Prettier.
 - `npm run format:check` — Check formatting with Prettier without modifying files.
+- `npm test` — Build the production app and run Vitest tests.
 - `npx tsc --noEmit` — Run standalone TypeScript type-checking.
 
 ## Development Guidelines
