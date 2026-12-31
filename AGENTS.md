@@ -24,7 +24,7 @@ Shared instructions and durable repository conventions for all AI coding agents 
 - `npm run lint` — Run ESLint across the repository.
 - `npm run format` — Format files with Prettier.
 - `npm run format:check` — Check formatting with Prettier without modifying files.
-- `npm test` — Build the production app and run Vitest tests.
+- `npm test` — Build the production app and run Vitest tests (requires local Docker services running via `npm run services:up`).
 - `npm run services:up` — Start local Docker services (PostgreSQL 19.0) and wait until healthy.
 - `npm run services:stop` — Stop local Docker services without removing containers.
 - `npm run services:down` — Stop and remove local Docker service containers.
@@ -36,6 +36,7 @@ Shared instructions and durable repository conventions for all AI coding agents 
 - **Next.js App Router**: Prefer Server Components by default; add `"use client"` only when client-side state, effects, event handlers, or browser APIs are needed.
 - **Imports**: Use the `@/*` path alias for internal modules where helpful for clarity.
 - **Minimalism**: Avoid adding new dependencies, tooling, or styling frameworks unless explicitly requested or justified by the task.
+- **E2E Testing for Routes**: Every route (page or API Route Handler) must have an E2E test under `tests/` that exercises the real Next.js server (via `tests/helpers/server.ts`) and the real PostgreSQL database—do not mock the server or database.
 - **Ignored Files**: Never commit generated artifacts or secrets (`.next/`, `out/`, `node_modules/`, `next-env.d.ts`, `*.tsbuildinfo`, or `.env*` files other than `.env.development`, which holds non-secret local development defaults).
 
 ## Git & Pull Request Workflow
