@@ -28,7 +28,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="pt-BR" className={`${fraunces.variable} ${plusJakartaSans.variable}`}>
+    <html
+      lang="pt-BR"
+      className={`${fraunces.variable} ${plusJakartaSans.variable}`}
+    >
       <body>{children}</body>
     </html>
   );
