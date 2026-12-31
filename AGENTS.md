@@ -41,10 +41,11 @@ Shared instructions and durable repository conventions for all AI coding agents 
 
 ## Git & Pull Request Workflow
 
-- **Default Branch**: `main`. Do not push directly to `main`; create a dedicated branch and open a Pull Request.
+- **Workflow (GitHub Flow)**: Follow GitHub Flow with `main` as the default branch. Always update `main` from `origin/main` before creating a new branch, never push directly to `main`, and open a Pull Request to merge changes back into `main`.
 - **Branch Naming**: Use descriptive prefixed branch names (e.g., `feat/...`, `fix/...`, `chore/...`, `docs/...`).
 - **Commits & PR Titles**: Follow Conventional Commits (e.g., `feat:`, `fix:`, `chore:`, `docs:`).
 - **Verification**: Run `npm run build` (and any relevant checks/tests for the change) before opening or merging a PR.
+- **Post-Merge Cleanup**: After a Pull Request is merged, switch back to `main`, pull the latest changes, and delete both the local and remote branches.
 
 ## Maintaining This File
 
