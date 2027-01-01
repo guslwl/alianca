@@ -117,14 +117,46 @@ export async function getNewDirectClient(): Promise<Client> {
   return client;
 }
 
+export type QueryExecutor = Pick<Client, "query">;
+
 export async function query<T extends QueryResultRow = QueryResultRow>(
   queryObject: string | QueryConfig,
+  client?: QueryExecutor,
 ): Promise<QueryResult<T>> {
+  if (client) {
+    return await client.query<T>(queryObject);
+  }
+
+  let localClient: Client | undefined;
+
+  try {
+    localClient = await getNewClient();
+    return await localClient.query<T>(queryObject);
+  } finally {
+    await localClient?.end();
+  }
+}
+
+export async function withTransaction<T>(
+  callback: (client: Client) => Promise<T>,
+): Promise<T> {
   let client: Client | undefined;
 
   try {
     client = await getNewClient();
-    return await client.query<T>(queryObject);
+    await client.query("BEGIN");
+    const result = await callback(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // Ignore rollback failures so the original error is preserved.
+      }
+    }
+    throw error;
   } finally {
     await client?.end();
   }
@@ -134,6 +166,7 @@ const database = {
   query,
   getNewClient,
   getNewDirectClient,
+  withTransaction,
 };
 
 export default database;

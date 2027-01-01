@@ -13,7 +13,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "migrations:create": "node-pg-migrate create -m infra/migrations -j ts --template-file-name infra/migration-template.ts",
-    "test": "npm run build && npm run services:up && (TEST_BASE_URL=http://127.0.0.1:3000 concurrently --names next,tests --hide next --kill-others --success command-tests \"node --env-file=.env.development ./node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000\" \"vitest run\"; status=$?; npm run services:down; exit $status)",
+    "test": "npm run build && node tests/run.mts",
     "services:up": "docker compose --env-file .env.development up -d --wait",
     "services:stop": "docker compose --env-file .env.development stop",
     "services:down": "docker compose --env-file .env.development down",
@@ -22,14 +22,17 @@
   "dependencies": {
     "next": "16.5.3",
     "node-pg-migrate": "^9.0.1",
+    "nodemailer": "^11.4.1",
     "pg": "^8.23.1",
     "react": "19.2.4",
     "react-confetti": "^6.4.0",
-    "react-dom": "19.2.4"
+    "react-dom": "19.2.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "@types/node": "^22.20.8",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
