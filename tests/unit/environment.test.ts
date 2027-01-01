@@ -1,5 +1,8 @@
-import { scripts } from "@/package.json";
+import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 import { expect, it } from "vitest";
+import { getAuthEnv } from "@/infra/env";
+import { scripts } from "@/package.json";
 import { getTestEnvironment } from "@/tests/helpers/environment";
 
 it("refuses development databases, shared mailboxes and remote test targets", () => {
@@ -28,4 +31,11 @@ it("refuses development databases, shared mailboxes and remote test targets", ()
 
 it("binds the development server only to loopback", () => {
   expect(scripts.dev).toBe("next dev --hostname 127.0.0.1");
+});
+
+it("matches the checked-in auth origin to the default development server", () => {
+  const defaults = parseEnv(readFileSync(".env.development", "utf8"));
+  const { origin } = getAuthEnv({ ...defaults, NODE_ENV: "development" });
+  const hostname = scripts.dev.match(/--hostname\s+(\S+)/)?.[1];
+  expect(origin).toBe(`http://${hostname}:3000`);
 });
