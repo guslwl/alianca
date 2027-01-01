@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import controller from "@/infra/controller";
-import { addComment, createCommentSchema } from "@/models/checkin";
+import { addComment, createCommentSchema } from "@/models/mural";
 
 type Context =
   RouteContext<"/api/v1/groups/[id]/check-ins/[checkInId]/comments">;

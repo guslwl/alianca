@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import controller from "@/infra/controller";
-import { getCycleMural } from "@/models/checkin";
+import { getCycleMural } from "@/models/mural";
 
 type Context = RouteContext<"/api/v1/groups/[id]/cycles/[cycleId]/mural">;
 

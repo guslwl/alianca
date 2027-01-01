@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import controller from "@/infra/controller";
-import { reactionKindSchema, removeReaction } from "@/models/checkin";
+import { reactionKindSchema, removeReaction } from "@/models/mural";
 
 type Context =
   RouteContext<"/api/v1/groups/[id]/check-ins/[checkInId]/reactions/[kind]">;

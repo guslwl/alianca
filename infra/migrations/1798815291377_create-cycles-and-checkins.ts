@@ -35,19 +35,19 @@ export async function up(pgm: MigrationBuilder): Promise<void> {
     );
 
     CREATE TABLE check_in_entries (
-      id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-      check_in_id     UUID NOT NULL REFERENCES check_ins(id) ON DELETE CASCADE,
-      goal_id         UUID NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
-      status          TEXT NOT NULL CHECK (status IN ('on_track', 'stuck', 'breather', 'completed')),
-      reported_value  NUMERIC(12,2),
-      past_14_days    TEXT,
-      next_14_days    TEXT,
-      requested_help  BOOLEAN NOT NULL DEFAULT FALSE,
+      id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      check_in_id       UUID NOT NULL REFERENCES check_ins(id) ON DELETE CASCADE,
+      goal_id           UUID NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+      status            TEXT NOT NULL CHECK (status IN ('on_track', 'stuck', 'breather', 'completed')),
+      reported_value    NUMERIC(12,2),
+      past_14_days      TEXT,
+      next_14_days      TEXT,
+      requested_help    BOOLEAN NOT NULL DEFAULT FALSE,
+      help_notified_at  TIMESTAMPTZ,
       UNIQUE (check_in_id, goal_id),
       CHECK (NOT requested_help OR status = 'stuck')
     );
 
-    CREATE INDEX idx_check_in_entries_check_in_id ON check_in_entries (check_in_id);
     CREATE INDEX idx_check_in_entries_goal_id ON check_in_entries (goal_id);
 
     CREATE TABLE check_in_reactions (
@@ -59,19 +59,17 @@ export async function up(pgm: MigrationBuilder): Promise<void> {
       UNIQUE (check_in_id, group_member_id, kind)
     );
 
-    CREATE INDEX idx_check_in_reactions_checkin ON check_in_reactions (check_in_id);
-
     CREATE TABLE check_in_comments (
       id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       check_in_id        UUID NOT NULL REFERENCES check_ins(id) ON DELETE CASCADE,
       check_in_entry_id  UUID REFERENCES check_in_entries(id) ON DELETE CASCADE,
       group_member_id    UUID NOT NULL REFERENCES group_members(id) ON DELETE CASCADE,
+      is_help_reply      BOOLEAN NOT NULL DEFAULT FALSE,
       body               TEXT NOT NULL CHECK (char_length(trim(body)) BETWEEN 1 AND 600),
-      created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CHECK (NOT is_help_reply OR check_in_entry_id IS NOT NULL)
     );
 
     CREATE INDEX idx_comments_checkin ON check_in_comments (check_in_id, created_at);
-    CREATE INDEX idx_comments_entry ON check_in_comments (check_in_entry_id, created_at)
-      WHERE check_in_entry_id IS NOT NULL;
   `);
 }

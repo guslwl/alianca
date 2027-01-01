@@ -6,6 +6,7 @@ import {
   type CyclePhase,
 } from "@/models/authorization";
 import { withCurrentGroup } from "@/models/group";
+import { firstWindowCandidatesSQL } from "@/models/group-calendar";
 
 export interface CycleRow {
   id: string;
@@ -15,10 +16,6 @@ export interface CycleRow {
   closes_at: Date;
   grace_ends_at: Date;
   closed_processed_at: Date | null;
-}
-
-export interface CycleOutput extends CycleRow {
-  phase: CyclePhase;
 }
 
 export interface CurrentCycleContext {
@@ -50,21 +47,11 @@ export async function createFirstCycle(
     rows: [cycle],
   } = await client.query<CycleRow>(
     `WITH candidate AS (
-       SELECT
-         day,
-         (day + make_time(g.window_start_hour, 0, 0)) AT TIME ZONE g.timezone AS opens_at,
-         (day + 3)::timestamp AT TIME ZONE g.timezone AS closes_at,
-         (day + 4)::timestamp AT TIME ZONE g.timezone AS grace_ends_at
+       SELECT w.opens_at, w.closes_at, w.grace_ends_at
        FROM groups g
-       CROSS JOIN generate_series(0, 7) AS days(n)
-       CROSS JOIN LATERAL (
-         SELECT (g.started_at AT TIME ZONE g.timezone)::date + n AS day
-       ) d
+       CROSS JOIN LATERAL (${firstWindowCandidatesSQL}) w
        WHERE g.id = $1
-         AND extract(dow FROM day) = g.window_start_dow
-         AND ((day + make_time(g.window_start_hour, 0, 0)) AT TIME ZONE g.timezone) >= g.started_at
-         AND ((day + 4)::timestamp AT TIME ZONE g.timezone) <= g.ends_at - interval '48 hours'
-       ORDER BY day ASC
+       ORDER BY w.day ASC
        LIMIT 1
      )
      INSERT INTO check_in_cycles (group_id, cycle_number, opens_at, closes_at, grace_ends_at)
@@ -91,7 +78,8 @@ export async function scheduleNextCycle(
     rows: [cycle],
   } = await client.query<CycleRow>(
     `WITH latest AS (
-       SELECT c.cycle_number, c.opens_at, g.timezone, g.window_start_hour, g.ends_at
+       SELECT c.cycle_number, c.opens_at, c.grace_ends_at,
+              g.timezone, g.window_start_hour, g.ends_at
        FROM check_in_cycles c
        JOIN groups g ON g.id = c.group_id
        WHERE c.group_id = $1 AND g.status = 'active'
@@ -106,6 +94,7 @@ export async function scheduleNextCycle(
          window_start_hour,
          ends_at
        FROM latest
+       WHERE grace_ends_at <= statement_timestamp()
      ),
      bounds AS (
        SELECT
@@ -132,6 +121,8 @@ export async function scheduleNextCycle(
   return cycle ?? null;
 }
 
+// Prioritizes any currently active (open or grace) cycle over future scheduled
+// cycles so pre-scheduled cycles never bypass the BeReal veil.
 export async function getCurrentCycleContext(
   client: QueryExecutor,
   groupId: string,
@@ -150,28 +141,20 @@ export async function getCurrentCycleContext(
        ) AS viewer_submitted
      FROM check_in_cycles c
      WHERE c.group_id = $1
-     ORDER BY c.cycle_number DESC
+     ORDER BY (c.opens_at <= statement_timestamp() AND statement_timestamp() < c.grace_ends_at) DESC,
+              c.cycle_number DESC
      LIMIT 1`,
     [groupId, viewerMemberId],
   );
 
   if (!row) return null;
 
-  const cycle: CycleRow = {
-    id: row.id,
-    group_id: row.group_id,
-    cycle_number: row.cycle_number,
-    opens_at: row.opens_at,
-    closes_at: row.closes_at,
-    grace_ends_at: row.grace_ends_at,
-    closed_processed_at: row.closed_processed_at,
-  };
-
+  const { now, viewer_submitted, ...cycle } = row;
   return {
     cycle,
-    phase: getCyclePhase(cycle, row.now),
-    viewerSubmitted: row.viewer_submitted,
-    now: row.now,
+    phase: getCyclePhase(cycle, now),
+    viewerSubmitted: viewer_submitted,
+    now,
   };
 }
 
@@ -179,13 +162,16 @@ export async function getCycleForGroup(
   client: QueryExecutor,
   groupId: string,
   cycleId: string,
+  options: { forShare?: boolean } = {},
 ): Promise<{ cycle: CycleRow; phase: CyclePhase; now: Date }> {
+  const lock = options.forShare ? "FOR SHARE" : "";
   const {
     rows: [row],
   } = await client.query<CycleRow & { now: Date }>(
     `SELECT ${cycleColumns}, statement_timestamp() AS now
      FROM check_in_cycles
-     WHERE id = $1 AND group_id = $2`,
+     WHERE id = $1 AND group_id = $2
+     ${lock}`,
     [cycleId, groupId],
   );
 
@@ -193,20 +179,11 @@ export async function getCycleForGroup(
     throw new NotFoundError({ message: "Ciclo de check-in não encontrado." });
   }
 
-  const cycle: CycleRow = {
-    id: row.id,
-    group_id: row.group_id,
-    cycle_number: row.cycle_number,
-    opens_at: row.opens_at,
-    closes_at: row.closes_at,
-    grace_ends_at: row.grace_ends_at,
-    closed_processed_at: row.closed_processed_at,
-  };
-
+  const { now, ...cycle } = row;
   return {
     cycle,
-    phase: getCyclePhase(cycle, row.now),
-    now: row.now,
+    phase: getCyclePhase(cycle, now),
+    now,
   };
 }
 
@@ -230,23 +207,12 @@ export function listGroupCycles(actor: AuthenticatedActor, groupId: string) {
       [groupId, current.membership.id],
     );
 
-    const cycles = rows.map((row) => {
-      const cycle: CycleRow = {
-        id: row.id,
-        group_id: row.group_id,
-        cycle_number: row.cycle_number,
-        opens_at: row.opens_at,
-        closes_at: row.closes_at,
-        grace_ends_at: row.grace_ends_at,
-        closed_processed_at: row.closed_processed_at,
-      };
-      return {
+    return {
+      cycles: rows.map(({ now, viewer_submitted, ...cycle }) => ({
         ...cycle,
-        phase: getCyclePhase(cycle, row.now),
-        viewer_submitted: row.viewer_submitted,
-      };
-    });
-
-    return { cycles };
+        phase: getCyclePhase(cycle, now),
+        viewer_submitted,
+      })),
+    };
   });
 }

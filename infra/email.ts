@@ -20,6 +20,9 @@ async function sendViaSmtp(
     host,
     port,
     secure: false,
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 10000,
   });
 
   try {
@@ -59,6 +62,7 @@ async function sendViaResend(
     response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers,
+      signal: AbortSignal.timeout(8000),
       body: JSON.stringify({
         from,
         to: [input.to],

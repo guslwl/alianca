@@ -10,6 +10,7 @@ import {
   assertCan,
   filterGoalOutput,
   type AuthenticatedActor,
+  type CyclePhase,
   type GoalRecord,
   type OwnerGoalDTO,
   type PublicGoalDTO,
@@ -28,7 +29,11 @@ export const numericAmount = z
     "Use no máximo duas casas decimais.",
   );
 
-const common = {
+export function toNumber(value: string | null): number | null {
+  return value === null ? null : Number(value);
+}
+
+const commonGoalFields = {
   title: requiredText(3, 140),
   deadline_at: localDate.optional(),
   why_context: requiredText(1, 2000).optional(),
@@ -36,55 +41,62 @@ const common = {
   private_notes: requiredText(1, 5000).optional(),
 };
 
+const numericGoalFields = {
+  ...commonGoalFields,
+  measurement_type: z.literal("numeric"),
+  direction: z.enum(["increase", "decrease"]),
+  baseline_value: numericAmount,
+  target_value: numericAmount,
+  unit: requiredText(1, 40),
+};
+
+const milestoneGoalFields = {
+  ...commonGoalFields,
+  measurement_type: z.literal("milestones"),
+  milestones: z.array(requiredText(1, 140)).min(2).max(10),
+};
+
+function hasValidNumericDirection(
+  goal:
+    | {
+        measurement_type: "numeric";
+        direction: "increase" | "decrease";
+        baseline_value: number;
+        target_value: number;
+      }
+    | { measurement_type: "milestones" },
+) {
+  return (
+    goal.measurement_type !== "numeric" ||
+    (goal.direction === "increase"
+      ? goal.target_value > goal.baseline_value
+      : goal.target_value < goal.baseline_value)
+  );
+}
+
 export const anchorGoalSchema = z
   .discriminatedUnion("measurement_type", [
-    z.strictObject({
-      ...common,
-      measurement_type: z.literal("numeric"),
-      direction: z.enum(["increase", "decrease"]),
-      baseline_value: numericAmount,
-      target_value: numericAmount,
-      unit: requiredText(1, 40),
-    }),
-    z.strictObject({
-      ...common,
-      measurement_type: z.literal("milestones"),
-      milestones: z.array(requiredText(1, 140)).min(2).max(10),
-    }),
+    z.strictObject(numericGoalFields),
+    z.strictObject(milestoneGoalFields),
   ])
   .refine(
-    (goal) =>
-      goal.measurement_type !== "numeric" ||
-      (goal.direction === "increase"
-        ? goal.target_value > goal.baseline_value
-        : goal.target_value < goal.baseline_value),
+    hasValidNumericDirection,
     "O alvo precisa seguir a direção escolhida.",
   );
 
 export const createGoalSchema = z
   .discriminatedUnion("measurement_type", [
     z.strictObject({
-      ...common,
+      ...numericGoalFields,
       is_anchor: z.boolean().default(false),
-      measurement_type: z.literal("numeric"),
-      direction: z.enum(["increase", "decrease"]),
-      baseline_value: numericAmount,
-      target_value: numericAmount,
-      unit: requiredText(1, 40),
     }),
     z.strictObject({
-      ...common,
+      ...milestoneGoalFields,
       is_anchor: z.boolean().default(false),
-      measurement_type: z.literal("milestones"),
-      milestones: z.array(requiredText(1, 140)).min(2).max(10),
     }),
   ])
   .refine(
-    (goal) =>
-      goal.measurement_type !== "numeric" ||
-      (goal.direction === "increase"
-        ? goal.target_value > goal.baseline_value
-        : goal.target_value < goal.baseline_value),
+    hasValidNumericDirection,
     "O alvo precisa seguir a direção escolhida.",
   );
 
@@ -130,16 +142,10 @@ interface GoalDbRow {
   why_is_public: boolean;
   private_notes: string | null;
   passes_remaining: number;
-  completed_at: Date | null;
-  archived_at: Date | null;
 }
 
 interface MilestoneDbRow extends MilestoneOutput {
   goal_id: string;
-}
-
-function toNumber(value: string | null): number | null {
-  return value === null ? null : Number(value);
 }
 
 function toGoalRecord(row: GoalDbRow): GoalRecord {
@@ -229,41 +235,69 @@ async function fetchMilestonesByGoalIds(
     [goalIds],
   );
 
-  for (const row of rows) {
-    const list = map.get(row.goal_id) ?? [];
-    list.push({
-      id: row.id,
-      title: row.title,
-      position: row.position,
-      completed_at: row.completed_at,
-      completed_in_cycle_id: row.completed_in_cycle_id,
-    });
-    map.set(row.goal_id, list);
+  for (const { goal_id, ...milestone } of rows) {
+    const list = map.get(goal_id) ?? [];
+    list.push(milestone);
+    map.set(goal_id, list);
   }
   return map;
 }
 
-const goalSelectColumns = (viewerParam: string) => `
-  g.id,
-  m.group_id,
-  g.group_member_id,
-  g.is_anchor,
-  g.status,
-  g.title,
-  g.measurement_type,
-  g.direction,
-  g.baseline_value,
-  g.target_value,
-  g.current_value,
-  g.unit,
-  g.deadline_at,
-  CASE WHEN g.group_member_id = ${viewerParam} OR g.why_is_public THEN g.why_context ELSE NULL END AS why_context,
-  g.why_is_public,
-  CASE WHEN g.group_member_id = ${viewerParam} THEN g.private_notes ELSE NULL END AS private_notes,
-  g.passes_remaining,
-  g.completed_at,
-  g.archived_at
-`;
+async function hydrateGoals(
+  client: QueryExecutor,
+  actor: MemberActor,
+  rows: GoalDbRow[],
+  cycleProjection?: { cyclePhase: CyclePhase; viewerSubmittedCheckIn: boolean },
+) {
+  const projected = rows.map((row) => ({
+    row,
+    dto: filterGoalOutput(actor, toGoalRecord(row), cycleProjection),
+  }));
+
+  const milestoneGoalIds = projected
+    .filter(
+      ({ row, dto }) =>
+        isFullGoal(dto) && row.measurement_type === "milestones",
+    )
+    .map(({ row }) => row.id);
+
+  const milestonesByGoal = await fetchMilestonesByGoalIds(
+    client,
+    milestoneGoalIds,
+  );
+
+  return projected.map(({ row, dto }) =>
+    serializeGoal(dto, milestonesByGoal.get(row.id) ?? []),
+  );
+}
+
+// SQL-level projection: private_notes never leaves Postgres for peers;
+// why_context leaves only when public; peer progress fields are masked while veiled.
+const goalSelectColumns = (viewerParam: string, veiledParam?: string) => {
+  const unmasked = veiledParam
+    ? `(g.group_member_id = ${viewerParam} OR NOT ${veiledParam}::boolean)`
+    : "TRUE";
+  return `
+    g.id,
+    m.group_id,
+    g.group_member_id,
+    g.is_anchor,
+    g.status,
+    g.title,
+    g.measurement_type,
+    CASE WHEN ${unmasked} THEN g.direction ELSE NULL END AS direction,
+    CASE WHEN ${unmasked} THEN g.baseline_value ELSE NULL END AS baseline_value,
+    CASE WHEN ${unmasked} THEN g.target_value ELSE NULL END AS target_value,
+    CASE WHEN ${unmasked} THEN g.current_value ELSE NULL END AS current_value,
+    CASE WHEN ${unmasked} THEN g.unit ELSE NULL END AS unit,
+    g.deadline_at,
+    CASE WHEN g.group_member_id = ${viewerParam} OR (g.why_is_public AND ${unmasked})
+      THEN g.why_context ELSE NULL END AS why_context,
+    g.why_is_public,
+    CASE WHEN g.group_member_id = ${viewerParam} THEN g.private_notes ELSE NULL END AS private_notes,
+    CASE WHEN ${unmasked} THEN g.passes_remaining ELSE 0 END AS passes_remaining
+  `;
+};
 
 async function insertGoalRow(
   client: QueryExecutor,
@@ -271,12 +305,12 @@ async function insertGoalRow(
   group: Group,
   goal: z.infer<typeof anchorGoalSchema>,
   isAnchor: boolean,
-): Promise<string> {
+): Promise<{ row: GoalDbRow; milestones: MilestoneOutput[] }> {
   assertCan(actor, "create:goal", { groupId: group.id });
   const numeric = goal.measurement_type === "numeric" ? goal : null;
   const {
     rows: [created],
-  } = await client.query<{ id: string }>(
+  } = await client.query<Omit<GoalDbRow, "group_id">>(
     `WITH deadline AS (
        SELECT COALESCE(($9::date + time '09:00') AT TIME ZONE $10, $11::timestamptz) AS value
      )
@@ -287,7 +321,9 @@ async function insertGoalRow(
      )
      SELECT $1, $2, $3, $4, $5, $6, $7, $6, $8, value, $12, $13, $14
      FROM deadline WHERE statement_timestamp() < value AND value <= $11
-     RETURNING id`,
+     RETURNING id, group_member_id, is_anchor, status, title, measurement_type,
+               direction, baseline_value, target_value, current_value, unit,
+               deadline_at, why_context, why_is_public, private_notes, passes_remaining`,
     [
       actor.membership.id,
       isAnchor,
@@ -305,28 +341,58 @@ async function insertGoalRow(
       goal.private_notes,
     ],
   );
-  if (!created)
+  if (!created) {
     throw new ValidationError({
       message:
         "O prazo da meta deve ser futuro e respeitar o encerramento do grupo.",
     });
+  }
+
+  let milestones: MilestoneOutput[] = [];
   if (goal.measurement_type === "milestones") {
-    await client.query(
+    const inserted = await client.query<MilestoneOutput>(
       `INSERT INTO goal_milestones (goal_id, title, position)
-       SELECT $1, title, ordinal - 1 FROM unnest($2::text[]) WITH ORDINALITY AS step(title, ordinal)`,
+       SELECT $1, title, ordinal - 1 FROM unnest($2::text[]) WITH ORDINALITY AS step(title, ordinal)
+       RETURNING id, title, position, completed_at, completed_in_cycle_id`,
       [created.id, goal.milestones],
     );
+    milestones = inserted.rows;
   }
-  return created.id;
+
+  return { row: { ...created, group_id: group.id }, milestones };
 }
 
-export function createAnchor(
+export async function createAnchor(
   client: QueryExecutor,
   actor: MemberActor,
   group: Group,
   goal: z.infer<typeof anchorGoalSchema>,
+): Promise<string> {
+  const { row } = await insertGoalRow(client, actor, group, goal, true);
+  return row.id;
+}
+
+async function resolvePeerCycleProjection(
+  client: QueryExecutor,
+  groupId: string,
+  viewerMemberId: string,
 ) {
-  return insertGoalRow(client, actor, group, goal, true);
+  const cycleContext = await getCurrentCycleContext(
+    client,
+    groupId,
+    viewerMemberId,
+  );
+  const cyclePhase: CyclePhase = cycleContext
+    ? cycleContext.phase
+    : "scheduled";
+  const viewerSubmittedCheckIn = cycleContext?.viewerSubmitted ?? false;
+  const veiledForPeers =
+    (cyclePhase === "open" || cyclePhase === "grace") &&
+    !viewerSubmittedCheckIn;
+  return {
+    cycleProjection: { cyclePhase, viewerSubmittedCheckIn },
+    veiledForPeers,
+  };
 }
 
 export function listGroupGoals(
@@ -350,18 +416,17 @@ export function listGroupGoals(
       }
     }
 
-    const cycleContext = await getCurrentCycleContext(
-      client,
-      groupId,
-      current.membership.id,
-    );
-    const cycleProjection = {
-      cyclePhase: cycleContext ? cycleContext.phase : ("scheduled" as const),
-      viewerSubmittedCheckIn: cycleContext?.viewerSubmitted ?? false,
-    };
+    const ownOnly = memberId === current.membership.id;
+    const { cycleProjection, veiledForPeers } = ownOnly
+      ? { cycleProjection: undefined, veiledForPeers: false }
+      : await resolvePeerCycleProjection(
+          client,
+          groupId,
+          current.membership.id,
+        );
 
     const { rows } = await client.query<GoalDbRow>(
-      `SELECT ${goalSelectColumns("$2")}
+      `SELECT ${goalSelectColumns("$2", "$4")}
        FROM goals g
        JOIN group_members m ON m.id = g.group_member_id
        WHERE m.group_id = $1
@@ -371,30 +436,11 @@ export function listGroupGoals(
                 g.is_anchor DESC,
                 CASE g.status WHEN 'active' THEN 0 WHEN 'completed' THEN 1 ELSE 2 END,
                 g.created_at ASC, g.id ASC`,
-      [groupId, current.membership.id, memberId ?? null],
-    );
-
-    const projected = rows.map((row) => ({
-      row,
-      dto: filterGoalOutput(current, toGoalRecord(row), cycleProjection),
-    }));
-
-    const unlockedMilestoneGoalIds = projected
-      .filter(
-        ({ row, dto }) =>
-          isFullGoal(dto) && row.measurement_type === "milestones",
-      )
-      .map(({ row }) => row.id);
-
-    const milestonesByGoal = await fetchMilestonesByGoalIds(
-      client,
-      unlockedMilestoneGoalIds,
+      [groupId, current.membership.id, memberId ?? null, veiledForPeers],
     );
 
     return {
-      goals: projected.map(({ row, dto }) =>
-        serializeGoal(dto, milestonesByGoal.get(row.id) ?? []),
-      ),
+      goals: await hydrateGoals(client, current, rows, cycleProjection),
     };
   });
 }
@@ -407,38 +453,24 @@ export function getGoal(
   return withCurrentGroup(actor, groupId, "read", async (client, current) => {
     assertCan(current, "read:group", { groupId });
 
+    const { cycleProjection, veiledForPeers } =
+      await resolvePeerCycleProjection(client, groupId, current.membership.id);
+
     const {
       rows: [row],
     } = await client.query<GoalDbRow>(
-      `SELECT ${goalSelectColumns("$3")}
+      `SELECT ${goalSelectColumns("$3", "$4")}
        FROM goals g
        JOIN group_members m ON m.id = g.group_member_id
        WHERE g.id = $1 AND m.group_id = $2 AND m.status = 'active'`,
-      [goalId, groupId, current.membership.id],
+      [goalId, groupId, current.membership.id, veiledForPeers],
     );
     if (!row) {
       throw new NotFoundError({ message: "Meta não encontrada." });
     }
 
-    const cycleContext = await getCurrentCycleContext(
-      client,
-      groupId,
-      current.membership.id,
-    );
-    const cycleProjection = {
-      cyclePhase: cycleContext ? cycleContext.phase : ("scheduled" as const),
-      viewerSubmittedCheckIn: cycleContext?.viewerSubmitted ?? false,
-    };
-
-    const dto = filterGoalOutput(current, toGoalRecord(row), cycleProjection);
-    const milestonesByGoal =
-      isFullGoal(dto) && row.measurement_type === "milestones"
-        ? await fetchMilestonesByGoalIds(client, [row.id])
-        : new Map<string, MilestoneOutput[]>();
-
-    return {
-      goal: serializeGoal(dto, milestonesByGoal.get(row.id) ?? []),
-    };
+    const [goal] = await hydrateGoals(client, current, [row], cycleProjection);
+    return { goal };
   });
 }
 
@@ -450,33 +482,43 @@ export function createGoal(
   return withCurrentGroup(
     actor,
     groupId,
-    "write",
+    "member-write",
     async (client, current, group) => {
       if (current.membership.status !== "active") {
         throw new ForbiddenError();
       }
       assertCan(current, "create:goal", { groupId });
-      if (group.status !== "draft" && group.status !== "active") {
+      if (
+        (group.status !== "draft" && group.status !== "active") ||
+        Date.now() >= group.ends_at.getTime()
+      ) {
         throw new ConflictError({ message: "O grupo não está mais ativo." });
       }
 
       const {
         rows: [counts],
-      } = await client.query<{ active_count: number; has_anchor: boolean }>(
+      } = await client.query<{
+        active_count: number;
+        has_anchor: boolean;
+        group_ended: boolean;
+      }>(
         `SELECT
            count(*)::int AS active_count,
-           bool_or(is_anchor) IS TRUE AS has_anchor
+           bool_or(is_anchor) IS TRUE AS has_anchor,
+           (statement_timestamp() >= $2) AS group_ended
          FROM goals
          WHERE group_member_id = $1 AND status = 'active'`,
-        [current.membership.id],
+        [current.membership.id, group.ends_at],
       );
 
+      if (counts.group_ended) {
+        throw new ConflictError({ message: "O grupo não está mais ativo." });
+      }
       if (counts.active_count >= 5) {
         throw new ConflictError({
           message: "Você já atingiu o limite de cinco metas ativas.",
         });
       }
-
       if (input.is_anchor && counts.has_anchor) {
         throw new ConflictError({
           message: "Você já possui uma meta âncora ativa.",
@@ -484,33 +526,15 @@ export function createGoal(
       }
 
       const { is_anchor, ...goalPayload } = input;
-      const goalId = await insertGoalRow(
+      const { row, milestones } = await insertGoalRow(
         client,
         current,
         group,
         goalPayload,
         is_anchor,
       );
-
-      const {
-        rows: [row],
-      } = await client.query<GoalDbRow>(
-        `SELECT ${goalSelectColumns("$2")}
-         FROM goals g
-         JOIN group_members m ON m.id = g.group_member_id
-         WHERE g.id = $1`,
-        [goalId, current.membership.id],
-      );
-
-      const milestonesByGoal =
-        row.measurement_type === "milestones"
-          ? await fetchMilestonesByGoalIds(client, [row.id])
-          : new Map<string, MilestoneOutput[]>();
       const dto = filterGoalOutput(current, toGoalRecord(row));
-
-      return {
-        goal: serializeGoal(dto, milestonesByGoal.get(row.id) ?? []),
-      };
+      return { goal: serializeGoal(dto, milestones) };
     },
   );
 }
@@ -524,7 +548,7 @@ export function updateGoal(
   return withCurrentGroup(
     actor,
     groupId,
-    "write",
+    "member-write",
     async (client, current, group) => {
       if (current.membership.status !== "active") {
         throw new ForbiddenError();
@@ -535,23 +559,25 @@ export function updateGoal(
 
       const {
         rows: [existing],
-      } = await client.query<GoalDbRow>(
-        `SELECT ${goalSelectColumns("$3")}
+      } = await client.query<GoalDbRow & { group_ended: boolean }>(
+        `SELECT ${goalSelectColumns("$3")}, (statement_timestamp() >= $4) AS group_ended
          FROM goals g
          JOIN group_members m ON m.id = g.group_member_id
          WHERE g.id = $1 AND m.group_id = $2
          FOR UPDATE OF g`,
-        [goalId, groupId, current.membership.id],
+        [goalId, groupId, current.membership.id, group.ends_at],
       );
 
       if (!existing) {
         throw new NotFoundError({ message: "Meta não encontrada." });
       }
-
       assertCan(current, "update:goal", {
         groupId,
         ownerMemberId: existing.group_member_id,
       });
+      if (existing.group_ended) {
+        throw new ConflictError({ message: "O grupo não está mais ativo." });
+      }
 
       const mutatesActiveOnlyFields =
         input.title !== undefined ||
@@ -565,18 +591,39 @@ export function updateGoal(
           message: "Apenas metas ativas podem ter estes campos alterados.",
         });
       }
-
       if (input.unit !== undefined && existing.measurement_type !== "numeric") {
         throw new ValidationError({
           message: "A unidade só se aplica a metas numéricas.",
         });
       }
-
       if (input.is_anchor && input.status !== undefined) {
         throw new ValidationError({
           message:
             "Não é possível promover e encerrar a mesma meta simultaneamente.",
         });
+      }
+
+      if (input.status !== undefined) {
+        const {
+          rows: [inOpenCheckIn],
+        } = await client.query<{ exists: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM check_in_entries e
+             JOIN check_ins ci ON ci.id = e.check_in_id
+             JOIN check_in_cycles c ON c.id = ci.cycle_id
+             WHERE e.goal_id = $1
+               AND c.opens_at <= statement_timestamp()
+               AND statement_timestamp() < c.grace_ends_at
+           ) AS exists`,
+          [existing.id],
+        );
+        if (inOpenCheckIn.exists) {
+          throw new ConflictError({
+            message:
+              "Esta meta já faz parte do check-in da quinzena aberta. Edite o check-in ou aguarde o encerramento da janela.",
+          });
+        }
       }
 
       if (input.status === "archived") {
@@ -690,15 +737,8 @@ export function updateGoal(
         });
       }
 
-      const milestonesByGoal =
-        updated.measurement_type === "milestones"
-          ? await fetchMilestonesByGoalIds(client, [updated.id])
-          : new Map<string, MilestoneOutput[]>();
-      const dto = filterGoalOutput(current, toGoalRecord(updated));
-
-      return {
-        goal: serializeGoal(dto, milestonesByGoal.get(updated.id) ?? []),
-      };
+      const [goal] = await hydrateGoals(client, current, [updated]);
+      return { goal };
     },
   );
 }
