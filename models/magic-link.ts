@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
+import { getAuthEnv } from "@/infra/env";
 import database, { type QueryExecutor } from "@/infra/database";
 import emailService from "@/infra/email";
 import { UnauthorizedError, ValidationError } from "@/infra/errors";
 import rateLimit from "@/models/rate-limit";
-import userModel from "@/models/user";
+import { emailSchema } from "@/models/user";
 
 export const MAGIC_LINK_EXPIRATION_MINUTES = 15;
 export const MAGIC_LINK_RATE_WINDOW_SECONDS = 15 * 60;
@@ -58,7 +59,34 @@ export function validateRedirectTo(
 }
 
 function getAppBaseUrl(): string {
-  return process.env.APP_URL?.trim() || "http://localhost:3000";
+  return getAuthEnv().origin;
+}
+
+export function intentCookie() {
+  const secure = getAppBaseUrl().startsWith("https://");
+  return {
+    name: secure ? "__Host-alianca_login" : "alianca_login",
+    httpOnly: true,
+    secure,
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge: MAGIC_LINK_EXPIRATION_MINUTES * 60,
+  };
+}
+
+// Only the browser that requested this particular link may prefill the address.
+// The random request ID is not a login credential. GET never consumes the link.
+export async function getRequestedEmail(token: string, requestId?: string) {
+  if (
+    !requestId ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(requestId)
+  )
+    return null;
+  const result = await database.query<{ email: string }>({
+    text: "SELECT email FROM magic_links WHERE id = $1 AND token_hash = $2 AND used_at IS NULL AND expires_at > NOW()",
+    values: [requestId, hashMagicLinkToken(token)],
+  });
+  return result.rows[0]?.email ?? null;
 }
 
 export async function create({
@@ -70,7 +98,7 @@ export async function create({
   redirectTo?: string | null;
   clientIp: string;
 }): Promise<{ id: string }> {
-  const email = userModel.normalizeEmail(rawEmail);
+  const email = emailSchema.parse(rawEmail);
   const safeRedirectTo = validateRedirectTo(redirectTo);
 
   await rateLimit.assertWithinLimit({
@@ -164,6 +192,8 @@ const magicLink = {
   MAGIC_LINK_EMAIL_LIMIT,
   hashMagicLinkToken,
   validateRedirectTo,
+  intentCookie,
+  getRequestedEmail,
   create,
   consume,
 };

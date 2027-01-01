@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+import { getAuthEnv } from "@/infra/env";
 import { NextResponse, type NextRequest } from "next/server";
 import { ZodError, type ZodType } from "zod";
 import {
@@ -16,21 +18,24 @@ export interface ResolvedRequestSession {
   renewed: boolean;
 }
 
-export function getClientIp(request: Request): string {
-  const forwardedFor = request.headers.get("x-forwarded-for");
-  if (forwardedFor) {
-    const firstIp = forwardedFor.split(",")[0]?.trim();
-    if (firstIp) {
-      return firstIp;
-    }
+// Only Vercel's edge is trusted to supply the client IP. Direct connections
+// share a quota instead of letting the caller select its own rate-limit key.
+export function getClientIp(
+  request: Request,
+  vercel = getAuthEnv().vercel,
+): string {
+  if (!vercel) return "direct";
+  const ip = request.headers.get("x-vercel-forwarded-for")?.trim() ?? "";
+  switch (isIP(ip)) {
+    case 4:
+      return ip;
+    case 6:
+      return ip.includes("%")
+        ? "unknown"
+        : new URL("http://[" + ip + "]/").hostname.slice(1, -1);
+    default:
+      return "unknown";
   }
-
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) {
-    return realIp;
-  }
-
-  return "127.0.0.1";
 }
 
 export async function parseJsonBody<T>(
@@ -117,7 +122,10 @@ export function onErrorHandler(error: unknown): NextResponse {
     return NextResponse.json(error.toJSON(), { status: error.statusCode });
   }
 
-  console.error("Unhandled route error:", error);
+  console.error(
+    "Unhandled route error",
+    error instanceof Error ? error.name : "UnknownError",
+  );
   const internalError = new InternalServerError({ cause: error });
   return NextResponse.json(internalError.toJSON(), {
     status: internalError.statusCode,
@@ -129,12 +137,9 @@ export function withErrorHandling<TContext = unknown>(
 ): (request: NextRequest, context: TContext) => Promise<NextResponse> {
   return async (request: NextRequest, context: TContext) => {
     try {
+      const { origin } = getAuthEnv();
       if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-        const appUrl = process.env.APP_URL?.trim();
-        if (
-          !appUrl ||
-          request.headers.get("origin") !== new URL(appUrl).origin
-        ) {
+        if (request.headers.get("origin") !== origin) {
           throw new ForbiddenError({
             message: "Origem da solicitação inválida.",
           });

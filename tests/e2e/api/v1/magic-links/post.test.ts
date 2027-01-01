@@ -187,7 +187,7 @@ describe("POST /api/v1/magic-links", () => {
     ).toEqual([{ redirect_to: "/mural?q=1#today" }]);
   });
 
-  it("enforces the IP quota across distinct recipients", async () => {
+  it("enforces a shared direct IP quota despite changing forwarded headers", async () => {
     const { baseUrl } = server!;
     const request = (i: number) =>
       fetch(baseUrl + "/api/v1/magic-links", {
@@ -195,7 +195,9 @@ describe("POST /api/v1/magic-links", () => {
         headers: {
           Origin: baseUrl,
           "Content-Type": "application/json",
-          "X-Forwarded-For": "198.51.100.77",
+          "X-Forwarded-For": "198.51.100." + (i + 1),
+          "X-Real-IP": "203.0.113." + (i + 1),
+          "X-Vercel-Forwarded-For": "192.0.2." + (i + 1),
         },
         body: JSON.stringify({ email: "recipient" + i + "@example.com" }),
       });
@@ -211,4 +213,42 @@ describe("POST /api/v1/magic-links", () => {
       (await queryTestDatabase("SELECT id FROM magic_links")).rowCount,
     ).toBe(15);
   }, 30_000);
+
+  it("limits email length before quotas, storage and delivery", async () => {
+    const { baseUrl } = server!;
+    const post = (email: string) =>
+      fetch(baseUrl + "/api/v1/magic-links", {
+        method: "POST",
+        headers: { Origin: baseUrl, "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+    const max =
+      "a".repeat(64) +
+      "@" +
+      "b".repeat(63) +
+      "." +
+      "c".repeat(63) +
+      "." +
+      "d".repeat(61);
+    expect(max).toHaveLength(254);
+    for (const address of [
+      max + "d",
+      "x".repeat(65) + "@example.com",
+      "a@" + "b".repeat(64) + ".com",
+      "x".repeat(4000) + "@example.com",
+    ]) {
+      const invalid = await post(address);
+      expect(invalid.status).toBe(400);
+      expect(await invalid.text()).not.toContain(address);
+    }
+    expect(
+      (await queryTestDatabase("SELECT key FROM rate_limits")).rowCount,
+    ).toBe(0);
+    expect(
+      (await queryTestDatabase("SELECT id FROM magic_links")).rowCount,
+    ).toBe(0);
+    expect(await getLatestEmail()).toBeNull();
+    expect((await post(max)).status).toBe(202);
+    expect((await getLatestEmail())?.to).toContain(max);
+  });
 });

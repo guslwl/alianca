@@ -1,3 +1,5 @@
+import { Client } from "pg";
+import { getTestEnvironment } from "@/tests/helpers/environment";
 import { confirmToken, requestToken } from "@/tests/helpers/auth";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { queryTestDatabase } from "@/tests/helpers/database";
@@ -67,7 +69,7 @@ describe("GET /api/v1/user", () => {
     const sessionResponse = await fetch(`${server!.baseUrl}/api/v1/sessions`, {
       method: "POST",
       headers: { Origin: server!.baseUrl, "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, email: "renova@example.com" }),
     });
     expect(sessionResponse.status).toBe(201);
     const cookiePair =
@@ -127,4 +129,68 @@ describe("GET /api/v1/user", () => {
     expect(denied.headers.has("set-cookie")).toBe(false);
     expect(await expiry()).toEqual(expired);
   });
+
+  it.each([
+    ["revoked", "DELETE FROM sessions", 401],
+    [
+      "expired",
+      "UPDATE sessions SET expires_at = clock_timestamp() - INTERVAL '1 second'",
+      401,
+    ],
+    [
+      "renewed",
+      "UPDATE sessions SET expires_at = clock_timestamp() + INTERVAL '27 days'",
+      200,
+    ],
+  ] as const)(
+    "rechecks a session %s while renewal waits on a row lock",
+    async (_, sql, status) => {
+      const { baseUrl } = server!;
+      const session = await confirmToken(
+        baseUrl,
+        await requestToken(baseUrl, "lock@example.com"),
+      );
+      expect(session.status).toBe(201);
+      const cookie = session.headers.get("set-cookie")!.split(";")[0];
+      await queryTestDatabase(
+        "UPDATE sessions SET expires_at = NOW() + INTERVAL '5 days'",
+      );
+      const blocker = new Client(getTestEnvironment().database);
+      await blocker.connect();
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query(sql);
+        const pending = fetch(baseUrl + "/api/v1/user", {
+          headers: { Cookie: cookie },
+        });
+        // Wait for the real route's renewal query to block before committing.
+        await expect
+          .poll(
+            async () => {
+              const result = await blocker.query<{ waiting: boolean }>(`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_locks
+            WHERE NOT granted
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+          ) AS waiting
+        `);
+              return result.rows[0].waiting;
+            },
+            { timeout: 5000, interval: 25 },
+          )
+          .toBe(true);
+        const before = await blocker.query("SELECT expires_at FROM sessions");
+        await blocker.query("COMMIT");
+        const response = await pending;
+        expect(response.status).toBe(status);
+        expect(response.headers.has("set-cookie")).toBe(false);
+        expect(
+          (await queryTestDatabase("SELECT expires_at FROM sessions")).rows,
+        ).toEqual(before.rows);
+      } finally {
+        await blocker.end();
+      }
+    },
+    15_000,
+  );
 });

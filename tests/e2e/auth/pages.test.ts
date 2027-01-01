@@ -26,6 +26,12 @@ describe("Auth pages (/login and /auth/verify)", () => {
     const html = await response.text();
     expect(html).toContain("Entrar no Aliança");
     expect(html).toContain("Enviar link de acesso");
+    // The unhydrated form must not fall back to a GET with a named address.
+    expect(html).toMatch(/<form[^>]*method="post"/i);
+    expect(html).not.toMatch(/<input[^>]*name="email"/);
+    expect(html).toMatch(/<input[^>]*disabled/);
+    expect(html).toMatch(/<button[^>]*disabled/);
+    expect(html).toContain("Ative o JavaScript");
   });
 
   it("renders GET /auth/verify safely with or without token parameter", async () => {
@@ -41,5 +47,8 @@ describe("Auth pages (/login and /auth/verify)", () => {
     const withTokenHtml = await withTokenResponse.text();
     expect(withTokenHtml).toContain("Confirmar acesso");
     expect(withTokenHtml).toContain("Entrar na Aliança");
+    expect(withTokenHtml).toMatch(/<form[^>]*method="post"/i);
+    expect(withTokenHtml).toMatch(/<input[^>]*disabled/);
+    expect(withTokenHtml).toMatch(/<button[^>]*disabled/);
   });
 });

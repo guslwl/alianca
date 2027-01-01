@@ -1,3 +1,4 @@
+import { z } from "zod";
 import database, { type QueryExecutor } from "@/infra/database";
 import { NotFoundError, ValidationError } from "@/infra/errors";
 
@@ -28,6 +29,21 @@ function mapUserRow(row: UserRow): User {
     createdAt: new Date(row.created_at),
   };
 }
+
+export const emailSchema = z
+  .string()
+  .trim()
+  .max(254, "O e-mail deve ter até 254 caracteres.")
+  .pipe(z.email("Informe um e-mail válido."))
+  .refine((email) => {
+    const [local, domain] = email.split("@");
+    return (
+      local.length <= 64 &&
+      !!domain &&
+      domain.split(".").every((label) => label.length <= 63)
+    );
+  }, "Informe um e-mail válido.")
+  .transform((email) => email.toLowerCase());
 
 export function normalizeEmail(rawEmail: string): string {
   return rawEmail.trim().toLowerCase();

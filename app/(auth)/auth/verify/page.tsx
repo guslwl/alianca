@@ -1,3 +1,5 @@
+import { cookies } from "next/headers";
+import magicLink from "@/models/magic-link";
 import VerifyMagicLinkForm from "./VerifyMagicLinkForm";
 
 export const dynamic = "force-dynamic";
@@ -13,11 +15,22 @@ export default async function VerifyPage({ searchParams }: VerifyPageProps) {
       ? params.token.trim()
       : null;
 
+  const requestedEmail = token
+    ? await magicLink.getRequestedEmail(
+        token,
+        (await cookies()).get(magicLink.intentCookie().name)?.value,
+      )
+    : null;
+
   return (
     <main className="auth-shell">
       <section className="auth-card">
         <h1 className="auth-title">Confirmar acesso</h1>
-        <VerifyMagicLinkForm token={token} />
+        <VerifyMagicLinkForm
+          key={token}
+          token={token}
+          requestedEmail={requestedEmail}
+        />
       </section>
     </main>
   );

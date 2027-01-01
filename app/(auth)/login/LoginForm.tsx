@@ -1,5 +1,6 @@
 "use client";
 
+import { useHydrated } from "../useHydrated";
 import { useState, type FormEvent } from "react";
 
 interface LoginFormProps {
@@ -7,6 +8,7 @@ interface LoginFormProps {
 }
 
 export default function LoginForm({ redirectTo }: LoginFormProps) {
+  const hydrated = useHydrated();
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -51,21 +53,22 @@ export default function LoginForm({ redirectTo }: LoginFormProps) {
   }
 
   return (
-    <form className="auth-form" onSubmit={handleSubmit}>
+    <form method="post" className="auth-form" onSubmit={handleSubmit}>
+      <noscript>Ative o JavaScript para solicitar seu link.</noscript>
       <div className="auth-field">
         <label className="auth-label" htmlFor="login-email">
           E-mail
         </label>
         <input
           id="login-email"
-          name="email"
+          maxLength={254}
           type="email"
           autoComplete="email"
           required
           className="auth-input"
           value={email}
           onChange={(event) => setEmail(event.target.value)}
-          disabled={submitting}
+          disabled={!hydrated || submitting}
         />
       </div>
 
@@ -81,7 +84,11 @@ export default function LoginForm({ redirectTo }: LoginFormProps) {
         </p>
       ) : null}
 
-      <button type="submit" className="auth-button" disabled={submitting}>
+      <button
+        type="submit"
+        className="auth-button"
+        disabled={!hydrated || submitting}
+      >
         {submitting ? "Enviando..." : "Enviar link de acesso"}
       </button>
     </form>

@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { getAuthEnv } from "@/infra/env";
+import { ConflictError } from "@/infra/errors";
 import database, { type QueryExecutor } from "@/infra/database";
 import type { User } from "@/models/user";
 
@@ -32,6 +34,7 @@ interface SessionRow {
 }
 
 interface SessionWithUserRow extends SessionRow {
+  needs_renewal: boolean;
   user_email: string;
   user_name: string | null;
   user_timezone: string;
@@ -46,17 +49,17 @@ export function hashToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
 }
 
-export function isSecureAppUrl(appUrl = process.env.APP_URL): boolean {
+export function isSecureAppUrl(appUrl = getAuthEnv().origin): boolean {
   return Boolean(appUrl?.trim().toLowerCase().startsWith("https://"));
 }
 
-export function getSessionCookieName(appUrl = process.env.APP_URL): string {
+export function getSessionCookieName(appUrl = getAuthEnv().origin): string {
   return isSecureAppUrl(appUrl) ? "__Host-alianca_session" : "alianca_session";
 }
 
 export function buildSetSessionCookie(
   rawToken: string,
-  appUrl = process.env.APP_URL,
+  appUrl = getAuthEnv().origin,
 ): string {
   const secure = isSecureAppUrl(appUrl);
   const name = getSessionCookieName(appUrl);
@@ -75,7 +78,7 @@ export function buildSetSessionCookie(
   return parts.join("; ");
 }
 
-export function buildClearSessionCookie(appUrl = process.env.APP_URL): string {
+export function buildClearSessionCookie(appUrl = getAuthEnv().origin): string {
   const secure = isSecureAppUrl(appUrl);
   const name = getSessionCookieName(appUrl);
   const parts = [`${name}=`, "Path=/", "Max-Age=0", "HttpOnly", "SameSite=Lax"];
@@ -89,7 +92,7 @@ export function buildClearSessionCookie(appUrl = process.env.APP_URL): string {
 
 export function extractSessionTokenFromCookieHeader(
   cookieHeader: string | null,
-  appUrl = process.env.APP_URL,
+  appUrl = getAuthEnv().origin,
 ): string | null {
   if (!cookieHeader) {
     return null;
@@ -151,6 +154,46 @@ export async function create(
   };
 }
 
+// A replacement is part of the login transaction. A conflict rolls back
+// both the old session deletion and the consumption of the new link.
+export async function replaceCurrentSession(
+  rawToken: string,
+  nextUserId: string,
+  confirmedUserId: string | null | undefined,
+  client: QueryExecutor,
+) {
+  const { rows } = await database.query<{ user_id: string }>(
+    {
+      text: "DELETE FROM sessions WHERE token_hash = $1 AND expires_at > clock_timestamp() RETURNING user_id",
+      values: [hashToken(rawToken)],
+    },
+    client,
+  );
+  // A missing row can be a rotation in another tab. Don't issue a new
+  // cookie from a stale request. A retry with null acknowledges an expired
+  // session and must still match the cookie sent with that retry.
+  const current = rows[0]?.user_id ?? null;
+  if (current !== nextUserId && confirmedUserId !== current) {
+    throw new AccountSwitchRequired(current);
+  }
+}
+
+export class AccountSwitchRequired extends ConflictError {
+  constructor(currentUserId: string | null) {
+    super({
+      message: currentUserId
+        ? "Há outra conta aberta neste navegador."
+        : "A sessão mudou. Confirme o acesso novamente.",
+    });
+    this.currentUserId = currentUserId;
+  }
+  readonly currentUserId: string | null;
+
+  override toJSON() {
+    return { ...super.toJSON(), current_user_id: this.currentUserId };
+  }
+}
+
 export async function findOneValidByToken(
   rawToken: string,
   client?: QueryExecutor,
@@ -160,14 +203,16 @@ export async function findOneValidByToken(
   }
 
   const tokenHash = hashToken(rawToken);
-  const result = await database.query<SessionWithUserRow>(
-    {
-      text: `
+  const read = () =>
+    database.query<SessionWithUserRow>(
+      {
+        text: `
         SELECT
           s.id,
           s.user_id,
           s.expires_at,
           s.created_at,
+          s.expires_at < statement_timestamp() + make_interval(days => $2) AS needs_renewal,
           u.email AS user_email,
           u.name AS user_name,
           u.timezone AS user_timezone,
@@ -175,42 +220,49 @@ export async function findOneValidByToken(
         FROM sessions s
         INNER JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1
-          AND s.expires_at > NOW()
+          AND s.expires_at > statement_timestamp()
         LIMIT 1;
       `,
-      values: [tokenHash],
-    },
-    client,
-  );
-
-  const row = result.rows[0];
-  if (!row) {
-    return null;
-  }
-
-  let expiresAt = new Date(row.expires_at);
-  let renewed = false;
-
-  const remainingMs = expiresAt.getTime() - Date.now();
-  const thresholdMs = SESSION_RENEWAL_THRESHOLD_DAYS * 24 * 60 * 60 * 1000;
-
-  if (remainingMs < thresholdMs) {
-    const updated = await database.query<{ expires_at: Date }>(
-      {
-        text: `
-          UPDATE sessions
-          SET expires_at = NOW() + make_interval(days => $2)
-          WHERE id = $1
-          RETURNING expires_at;
-        `,
-        values: [row.id, SESSION_DURATION_DAYS],
+        values: [tokenHash, SESSION_RENEWAL_THRESHOLD_DAYS],
       },
       client,
     );
 
+  let row = (await read()).rows[0];
+  if (!row) return null;
+  let renewed = false;
+  if (row.needs_renewal) {
+    // Check wall time after acquiring the lock, even if we waited for a
+    // concurrent logout or renewal. A statement snapshot alone is stale here.
+    const updated = await database.query<{ expires_at: Date }>(
+      {
+        text: `
+          WITH locked AS MATERIALIZED (
+            SELECT id, expires_at FROM sessions WHERE token_hash = $1 FOR UPDATE
+          )
+          UPDATE sessions AS s
+          SET expires_at = clock_timestamp() + make_interval(days => $2)
+          FROM locked
+          WHERE s.id = locked.id
+            AND locked.expires_at > clock_timestamp()
+            AND locked.expires_at < clock_timestamp() + make_interval(days => $3)
+          RETURNING s.expires_at;
+        `,
+        values: [
+          tokenHash,
+          SESSION_DURATION_DAYS,
+          SESSION_RENEWAL_THRESHOLD_DAYS,
+        ],
+      },
+      client,
+    );
     if (updated.rows[0]) {
-      expiresAt = new Date(updated.rows[0].expires_at);
+      row.expires_at = updated.rows[0].expires_at;
       renewed = true;
+    } else {
+      // Another request may have renewed the session, or it may now be gone.
+      row = (await read()).rows[0];
+      if (!row) return null;
     }
   }
 
@@ -219,7 +271,7 @@ export async function findOneValidByToken(
     session: {
       id: row.id,
       userId: row.user_id,
-      expiresAt,
+      expiresAt: new Date(row.expires_at),
       createdAt: new Date(row.created_at),
     },
     user: {
@@ -282,6 +334,7 @@ const session = {
   extractSessionTokenFromCookieHeader,
   create,
   findOneValidByToken,
+  replaceCurrentSession,
   expireByToken,
   expireAllByUserId,
 };

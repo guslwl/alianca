@@ -302,20 +302,25 @@ As mutações de autenticação exigem `Origin` igual à origem de `APP_URL` (40
 
 1. **`POST /api/v1/magic-links`**:
    - Valida `{ email, redirect_to? }` com `zod` (`email` normalizado via `lower(trim(email))`; `redirect_to` interno de até 500 caracteres, validado contra a origem de `APP_URL` após normalização, sem caracteres de controle, barras invertidas ou prefixo `//`).
+   - Antes de consumir a cota, valida o endereço ASCII normalizado (até 254 caracteres, 64 antes de `@` e 63 por componente do domínio). Os formulários ficam desabilitados até o React assumir o envio por POST.
+   - Na Vercel, usa um único IP válido de `x-vercel-forwarded-for`, normalizando IPv6 e agrupando valores ausentes ou inválidos em `unknown`. Sem a borda da Vercel, ignora todos os cabeçalhos encaminhados e compartilha a cota `direct`. Outra topologia de produção precisa definir seu proxy confiável antes de habilitar cotas individuais.
    - Consome cota atômica em `models/rate-limit.ts` (por IP e por e-mail na tabela `rate_limits`); excedendo o limite, retorna `429`.
    - Gera token criptográfico de 32 bytes (`node:crypto`), persiste **somente o hash SHA-256** em `magic_links` (`expires_at = NOW() + INTERVAL '15 minutes'`) e envia `${APP_URL}/auth/verify?token=<raw>` via `infra/email.ts`.
-   - Responde sempre `202` com mensagem genérica, evitando enumeração de contas.
+   - Em caso de sucesso, responde `202` com mensagem genérica e grava em cookie HttpOnly, SameSite=Lax, por 15 minutos, o UUID aleatório da solicitação. Esse identificador não autentica e não contém o token ou o e-mail.
 2. **`GET /auth/verify?token=...`** _(não muta estado)_:
-   - Renderiza uma confirmação minimalista (_"Entrar na Aliança"_) cujo botão envia `{ token }` via `POST /api/v1/sessions`.
+   - Só exibe o e-mail se o cookie corresponder ao link válido. Em outro navegador, a pessoa informa o e-mail que recebeu o link. A confirmação envia `{ token, email }` por POST.
 3. **`POST /api/v1/sessions`**:
    - Dentro de transação:
      - Consome o token atomicamente (`UPDATE magic_links SET used_at = NOW() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW() RETURNING email, redirect_to`). Se `0` linhas, responde `401`.
+     - Confere o endereço normalizado com o do link. Em caso de divergência responde `401` e desfaz o consumo.
      - Executa `user.findOrCreateByEmail(email)` (`users.name` inicia `NULL` no primeiro acesso e se torna obrigatório no onboarding ou criação de grupo antes de o membro virar `active`).
+     - Se houver sessão válida de outra conta no navegador, devolve `409` com `current_user_id` e desfaz a transação. A troca exige confirmação explícita com `replace_user_id` igual ao usuário atual. Se o cookie anterior já não corresponder a uma sessão válida, exige nova confirmação com `replace_user_id: null` e reavalia o cookie recebido. Em caso de sucesso, revoga somente a sessão anterior deste navegador.
      - Cria sessão em `sessions` (token opaco de 32 bytes → persiste apenas o **SHA-256**, validade de 30 dias).
    - Define cookie `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age=2592000`, `Secure` em produção (`__Host-alianca_session` em HTTPS; `alianca_session` em dev/test HTTP para compatibilidade com `http://127.0.0.1` no Vitest).
    - Responde `201` com `{ user, redirect_to }`.
 4. **`DELETE /api/v1/sessions`** e **`GET /api/v1/user`**:
    - `DELETE /api/v1/sessions` remove a sessão pelo hash do cookie e expira o cookie (`Max-Age=0`).
+   - A renovação confere a validade e o limiar de 15 dias no PostgreSQL depois de adquirir o bloqueio da linha. Se nenhuma linha for atualizada, consulta novamente a sessão para distinguir renovação concorrente de expiração ou revogação.
    - `GET /api/v1/user` valida o cookie via `session.findOneValidByToken()` (com renovação deslizante barata apenas quando faltar `< 15 dias`), carrega o `Actor` e responde `200` (ou `401`).
 5. **Infra de E-mail Real para Dev e Testes E2E (`infra/email.ts`)**:
    - Em **dev/test**, envia via SMTP para o **Mailpit** rodando no Docker (`compose.yaml`, SMTP `:1025`, Web UI + REST API `:8025`). Os testes E2E no Vitest leem o e-mail real via `GET /api/v1/messages` do Mailpit (zero mocks).
@@ -471,6 +476,8 @@ EMAIL_SMTP_PORT=1025
 EMAIL_FROM="Aliança <avisos@alianca.local>"
 MAILPIT_API_URL=http://localhost:8025
 ```
+
+O runner define `APP_ENV=test` e um `TEST_RUN_ID` aleatório para o servidor de produção local usado nos E2E. Somente esse perfil e o desenvolvimento local permitem HTTP e SMTP em loopback. Na Vercel e em produção, use a origem HTTPS da implantação em `APP_URL`, configure o Resend e deixe `EMAIL_SMTP_HOST` e `EMAIL_SMTP_PORT` ausentes. Cada rota de autenticação valida a configuração em `infra/env.ts` antes de processar a requisição.
 
 **Produção (`.env.local` / Vercel — nunca commitar):**
 

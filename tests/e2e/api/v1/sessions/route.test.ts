@@ -76,6 +76,20 @@ describe("POST and DELETE /api/v1/sessions", () => {
     const verifyHtml = await verifyPageResponse.text();
     expect(verifyHtml).toContain("Entrar na Aliança");
 
+    expect(verifyHtml).toContain("E-mail que recebeu o link");
+    expect(verifyHtml).not.toContain("joao@example.com");
+    const intent = requestLinkResponse.headers.get("set-cookie");
+    expect(intent).toContain("HttpOnly");
+    expect(intent).toMatch(/SameSite=Lax/i);
+    expect(intent).toContain("Max-Age=900");
+    const sameBrowser = await fetch(
+      `${server!.baseUrl}/auth/verify?token=${token}`,
+      { headers: { Cookie: extractCookiePair(intent) } },
+    );
+    expect(await sameBrowser.text()).toContain("joao@example.com");
+    expect(sameBrowser.headers.has("set-cookie")).toBe(false);
+    expect(sameBrowser.headers.get("cache-control")).toContain("no-store");
+
     const beforePost = await queryTestDatabase<{ used_at: Date | null }>(
       "SELECT used_at FROM magic_links;",
     );
@@ -90,7 +104,7 @@ describe("POST and DELETE /api/v1/sessions", () => {
           Origin: server!.baseUrl,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ token }),
+        body: JSON.stringify({ token, email: "joao@example.com" }),
       },
     );
 
@@ -112,7 +126,7 @@ describe("POST and DELETE /api/v1/sessions", () => {
     const replayResponse = await fetch(`${server!.baseUrl}/api/v1/sessions`, {
       method: "POST",
       headers: { Origin: server!.baseUrl, "Content-Type": "application/json" },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, email: "joao@example.com" }),
     });
     expect(replayResponse.status).toBe(401);
 
@@ -176,7 +190,7 @@ describe("POST and DELETE /api/v1/sessions", () => {
           Origin: server!.baseUrl,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ token }),
+        body: JSON.stringify({ token, email: "expirado@example.com" }),
       },
     );
     expect(createSessionResponse.status).toBe(401);
@@ -269,7 +283,7 @@ describe("POST and DELETE /api/v1/sessions", () => {
           ...(origin ? { Origin: origin } : {}),
           "Content-Type": type,
         },
-        body: JSON.stringify({ token }),
+        body: JSON.stringify(token),
       });
       expect(response.status).toBe(status);
       expect(response.headers.has("set-cookie")).toBe(false);
@@ -287,5 +301,198 @@ describe("POST and DELETE /api/v1/sessions", () => {
       (await fetch(baseUrl + "/api/v1/user", { headers: { Cookie: cookie } }))
         .status,
     ).toBe(200);
+  });
+
+  it("never prefills the address from an unrelated request or a consumed link", async () => {
+    const { baseUrl } = server!;
+    const first = await requestToken(baseUrl, "one@example.com");
+    const second = await fetch(baseUrl + "/api/v1/magic-links", {
+      method: "POST",
+      headers: { Origin: baseUrl, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "two@example.com" }),
+    });
+    expect(second.status).toBe(202);
+    const cookie = extractCookiePair(second.headers.get("set-cookie"));
+    const message = await getLatestEmail();
+    const { token } = extractMagicLink(message!.text);
+    const verify = async (value: string) =>
+      (
+        await fetch(
+          baseUrl + "/auth/verify?token=" + encodeURIComponent(value),
+          { headers: { Cookie: cookie } },
+        )
+      ).text();
+    const mismatch = await verify(first.token);
+    expect(mismatch).toContain("E-mail que recebeu o link");
+    expect(mismatch).not.toContain("one@example.com");
+    expect(mismatch).not.toContain("two@example.com");
+    expect(await verify(token)).toContain("two@example.com");
+    expect(
+      (await confirmToken(baseUrl, { token, email: "two@example.com" }, cookie))
+        .status,
+    ).toBe(201);
+    expect(await verify(token)).not.toContain("two@example.com");
+  });
+
+  it("requires the intended address in a different browser and preserves the link after a mismatch", async () => {
+    const { baseUrl } = server!;
+    const link = await requestToken(baseUrl, "other-device@example.com");
+    const noEmail = await confirmToken(baseUrl, { token: link.token });
+    expect(noEmail.status).toBe(400);
+    const wrong = await confirmToken(baseUrl, {
+      ...link,
+      email: "someone@example.com",
+    });
+    expect(wrong.status).toBe(401);
+    expect(wrong.headers.has("set-cookie")).toBe(false);
+    expect(
+      (await queryTestDatabase("SELECT used_at FROM magic_links")).rows,
+    ).toEqual([{ used_at: null }]);
+    expect((await queryTestDatabase("SELECT id FROM users")).rowCount).toBe(0);
+    const correct = await confirmToken(baseUrl, {
+      ...link,
+      email: " Other-Device@Example.com ",
+    });
+    expect(correct.status).toBe(201);
+  });
+
+  it("requires explicit consent for the current identity before switching accounts", async () => {
+    const { baseUrl } = server!;
+    const first = await confirmToken(
+      baseUrl,
+      await requestToken(baseUrl, "first@example.com"),
+    );
+    const cookie = extractCookiePair(first.headers.get("set-cookie"));
+    const current = (await first.json()).user;
+    const other = await requestToken(baseUrl, "second@example.com");
+    const profile = (value: string) =>
+      fetch(baseUrl + "/api/v1/user", { headers: { Cookie: value } });
+    const conflict = await confirmToken(baseUrl, other, cookie);
+    expect(conflict.status).toBe(409);
+    expect(conflict.headers.has("set-cookie")).toBe(false);
+    const { current_user_id } = await conflict.json();
+    expect(current_user_id).toBe(current.id);
+    expect(await (await profile(cookie)).json()).toMatchObject({
+      user: current,
+    });
+    expect((await queryTestDatabase("SELECT email FROM users")).rows).toEqual([
+      { email: current.email },
+    ]);
+    expect(
+      (
+        await confirmToken(
+          baseUrl,
+          { ...other, replace_user_id: "b0c65045-a0ff-4b79-8915-c8d42a2e27f7" },
+          cookie,
+        )
+      ).status,
+    ).toBe(409);
+    const changed = await confirmToken(
+      baseUrl,
+      { ...other, replace_user_id: current_user_id },
+      cookie,
+    );
+    expect(changed.status).toBe(201);
+    const nextCookie = extractCookiePair(changed.headers.get("set-cookie"));
+    expect(await (await profile(nextCookie)).json()).toMatchObject({
+      user: { email: other.email },
+    });
+    expect((await profile(cookie)).status).toBe(401);
+    expect((await queryTestDatabase("SELECT id FROM sessions")).rowCount).toBe(
+      1,
+    );
+  });
+
+  it("rotates a same-account session without affecting other devices", async () => {
+    const { baseUrl } = server!;
+    const login = async (cookie?: string) =>
+      confirmToken(
+        baseUrl,
+        await requestToken(baseUrl, "same@example.com"),
+        cookie,
+      );
+    const original = extractCookiePair(
+      (await login()).headers.get("set-cookie"),
+    );
+    const second = await login();
+    const refreshed = await login(original);
+    expect(second.status).toBe(201);
+    expect(refreshed.status).toBe(201);
+    expect(extractCookiePair(refreshed.headers.get("set-cookie"))).not.toBe(
+      original,
+    );
+    expect((await queryTestDatabase("SELECT id FROM sessions")).rowCount).toBe(
+      2,
+    );
+  });
+
+  it("requires reconfirmation when two different links arrive with the same session cookie", async () => {
+    const { baseUrl } = server!;
+    const email = "first-tab@example.com";
+    const original = await confirmToken(
+      baseUrl,
+      await requestToken(baseUrl, email),
+    );
+    const cookie = extractCookiePair(original.headers.get("set-cookie"));
+    const first = await requestToken(baseUrl, email);
+    const second = await requestToken(baseUrl, "second-tab@example.com");
+    const [rotation, switchAttempt] = await Promise.all([
+      confirmToken(baseUrl, first, cookie),
+      confirmToken(baseUrl, second, cookie),
+    ]);
+    expect(rotation.status).toBe(201);
+    expect(switchAttempt.status).toBe(409);
+    expect(switchAttempt.headers.has("set-cookie")).toBe(false);
+
+    // Reproduce the ordering where the first tab has already committed.
+    const stale = await confirmToken(baseUrl, second, cookie);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ current_user_id: null });
+    const fresh = extractCookiePair(rotation.headers.get("set-cookie"));
+    const retry = await confirmToken(
+      baseUrl,
+      { ...second, replace_user_id: null },
+      fresh,
+    );
+    expect(retry.status).toBe(409);
+    expect(await retry.json()).toMatchObject({
+      current_user_id: (await original.json()).user.id,
+    });
+    expect(
+      (
+        await queryTestDatabase(
+          "SELECT email FROM magic_links WHERE used_at IS NULL",
+        )
+      ).rows,
+    ).toEqual([{ email: second.email }]);
+    expect((await queryTestDatabase("SELECT id FROM sessions")).rowCount).toBe(
+      1,
+    );
+  });
+
+  it("lets a user explicitly continue with an expired browser cookie", async () => {
+    const { baseUrl } = server!;
+    const original = await confirmToken(
+      baseUrl,
+      await requestToken(baseUrl, "old@example.com"),
+    );
+    const cookie = extractCookiePair(original.headers.get("set-cookie"));
+    await queryTestDatabase(
+      "UPDATE sessions SET expires_at = NOW() - INTERVAL '1 second'",
+    );
+    const link = await requestToken(baseUrl, "new@example.com");
+    const conflict = await confirmToken(baseUrl, link, cookie);
+    expect(conflict.status).toBe(409);
+    expect(conflict.headers.has("set-cookie")).toBe(false);
+    expect(await conflict.json()).toMatchObject({ current_user_id: null });
+    const confirmed = await confirmToken(
+      baseUrl,
+      { ...link, replace_user_id: null },
+      cookie,
+    );
+    expect(confirmed.status).toBe(201);
+    expect(await confirmed.json()).toMatchObject({
+      user: { email: link.email },
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { getAuthEnv } from "@/infra/env";
 import nodemailer from "nodemailer";
 import { ServiceError } from "@/infra/errors";
 
@@ -9,19 +10,12 @@ export interface SendEmailInput {
   idempotencyKey?: string;
 }
 
-function getEmailFrom(): string {
-  return process.env.EMAIL_FROM?.trim() || "Aliança <avisos@alianca.local>";
-}
-
-async function sendViaSmtp(input: SendEmailInput): Promise<void> {
-  const host = process.env.EMAIL_SMTP_HOST?.trim();
-  if (!host) {
-    throw new ServiceError({
-      message: "Configuração SMTP ausente para envio de e-mail.",
-    });
-  }
-
-  const port = Number(process.env.EMAIL_SMTP_PORT || 1025);
+async function sendViaSmtp(
+  input: SendEmailInput,
+  from: string,
+  host: string,
+  port: number,
+): Promise<void> {
   const transporter = nodemailer.createTransport({
     host,
     port,
@@ -30,7 +24,7 @@ async function sendViaSmtp(input: SendEmailInput): Promise<void> {
 
   try {
     await transporter.sendMail({
-      from: getEmailFrom(),
+      from,
       to: input.to,
       subject: input.subject,
       text: input.text,
@@ -46,14 +40,11 @@ async function sendViaSmtp(input: SendEmailInput): Promise<void> {
   }
 }
 
-async function sendViaResend(input: SendEmailInput): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  if (!apiKey) {
-    throw new ServiceError({
-      message: "Chave do serviço de e-mail ausente.",
-    });
-  }
-
+async function sendViaResend(
+  input: SendEmailInput,
+  from: string,
+  apiKey: string,
+): Promise<void> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${apiKey}`,
     "Content-Type": "application/json",
@@ -69,7 +60,7 @@ async function sendViaResend(input: SendEmailInput): Promise<void> {
       method: "POST",
       headers,
       body: JSON.stringify({
-        from: getEmailFrom(),
+        from,
         to: [input.to],
         subject: input.subject,
         text: input.text,
@@ -93,19 +84,11 @@ async function sendViaResend(input: SendEmailInput): Promise<void> {
 }
 
 export async function sendEmail(input: SendEmailInput): Promise<void> {
-  if (process.env.EMAIL_SMTP_HOST?.trim()) {
-    await sendViaSmtp(input);
-    return;
+  const { from, transport } = getAuthEnv();
+  if (transport.kind === "smtp") {
+    return sendViaSmtp(input, from, transport.host, transport.port);
   }
-
-  if (process.env.RESEND_API_KEY?.trim()) {
-    await sendViaResend(input);
-    return;
-  }
-
-  throw new ServiceError({
-    message: "Nenhum provedor de e-mail configurado.",
-  });
+  return sendViaResend(input, from, transport.apiKey);
 }
 
 export async function sendMagicLinkEmail({

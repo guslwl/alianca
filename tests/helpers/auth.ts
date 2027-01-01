@@ -15,13 +15,25 @@ export async function requestToken(baseUrl: string, email: string) {
   const message = await getLatestEmail();
   if (!message?.to.includes(email))
     throw new Error("Expected a login email for the test user.");
-  return extractMagicLink(message.text).token;
+  return { token: extractMagicLink(message.text).token, email };
 }
 
-export function confirmToken(baseUrl: string, token: string) {
+export function confirmToken(
+  baseUrl: string,
+  credentials: {
+    token: string;
+    email?: string;
+    replace_user_id?: string | null;
+  },
+  cookie?: string,
+) {
   return fetch(baseUrl + "/api/v1/sessions", {
     method: "POST",
-    headers: { Origin: baseUrl, "Content-Type": "application/json" },
-    body: JSON.stringify({ token }),
+    headers: {
+      Origin: baseUrl,
+      "Content-Type": "application/json",
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+    body: JSON.stringify(credentials),
   });
 }

@@ -73,6 +73,9 @@ try {
   dbUrl.pathname = "/" + database;
   const env = {
     ...defaults,
+    APP_ENV: "test",
+    VERCEL: "0",
+    RESEND_API_KEY: "",
     TEST_RUN_ID: runId,
     TEST_BASE_URL: baseUrl,
     APP_URL: baseUrl,
