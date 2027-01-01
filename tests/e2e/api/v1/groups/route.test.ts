@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { createStartedGroup } from "@/tests/helpers/api";
 import { getTestEnvironment } from "@/tests/helpers/environment";
 import { firstEligibleCycleSQL } from "@/models/group-calendar";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -303,6 +304,22 @@ describe("Group and invite APIs", () => {
       ).rows,
     ).toEqual(milestones.milestones.map((title) => ({ title })));
     expect((await request(guest, path + "/start", "POST")).status).toBe(403);
+    expect(
+      (
+        await request(
+          owner,
+          path + "/goals/" + sealed.anchor_goal_id,
+          "PATCH",
+          {
+            title: "Quitar o financiamento",
+            unit: "R$",
+            deadline_at: new Date(Date.now() + 3 * 86400000)
+              .toISOString()
+              .slice(0, 10),
+          },
+        )
+      ).status,
+    ).toBe(200);
     const starts = await Promise.all([start(), start()]);
     expect(starts.map((r) => r.status).sort()).toEqual([200, 403]);
     const started = await starts.find((r) => r.ok)!.json();
@@ -512,6 +529,68 @@ describe("Group and invite APIs", () => {
       expect(result.rows[0].eligible).toBe(expected);
     },
   );
+
+  it("releases all members at ends_at without waiting for cron and preserves letters", async () => {
+    const { ana, bia, groupId, path, inviteCode } = await createStartedGroup(
+      server.baseUrl,
+    );
+    const guest = await login("guest");
+    expect((await request(guest, "invites/" + inviteCode, "POST")).status).toBe(
+      201,
+    );
+    await queryTestDatabase("UPDATE groups SET ends_at = now() WHERE id = $1", [
+      groupId,
+    ]);
+    for (const cookie of [ana, bia, guest]) {
+      expect(
+        (await (await request(cookie, "user")).json()).membership,
+      ).toBeNull();
+    }
+    const next = await request(ana, "groups", "POST", { name: "Próximo ano" });
+    expect(next.status).toBe(201);
+    const { invite_code } = await next.json();
+    expect((await request(bia, "invites/" + invite_code, "POST")).status).toBe(
+      201,
+    );
+    expect(
+      (
+        await queryTestDatabase(
+          `SELECT g.status, m.status AS member, m.left_at FROM groups g
+       JOIN group_members m ON m.group_id = g.id WHERE g.id = $1`,
+          [groupId],
+        )
+      ).rows,
+    ).toEqual(
+      Array(3).fill({ status: "completed", member: "archived", left_at: null }),
+    );
+    expect(
+      (await (await request(ana, path + "/capsule")).json()).capsule
+        .letter_content,
+    ).toBeTruthy();
+  }, 20000);
+
+  it("allows accepting an invite directly from an expired draft", async () => {
+    const { owner, group } = await create();
+    const host = await login("host");
+    const next = await request(host, "groups", "POST", {
+      name: "Novo grupo",
+      user_name: "Bia",
+    });
+    const { invite_code } = await next.json();
+    await queryTestDatabase("UPDATE groups SET ends_at = now() WHERE id = $1", [
+      group.id,
+    ]);
+    expect(
+      (await request(owner, "invites/" + invite_code, "POST")).status,
+    ).toBe(201);
+    expect(
+      (
+        await queryTestDatabase("SELECT status FROM groups WHERE id = $1", [
+          group.id,
+        ])
+      ).rows,
+    ).toEqual([{ status: "canceled" }]);
+  });
 
   it("rechecks expiration after waiting for a group lock", async () => {
     const { invite } = await create();

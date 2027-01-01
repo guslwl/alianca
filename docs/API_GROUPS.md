@@ -35,6 +35,8 @@ O nome do grupo tem de 2 a 60 caracteres. Informe `user_name` se a conta ainda e
 
 A criação e o início verificam se cabe uma janela de check-in com prorrogação e mais 48 horas até o encerramento. Essas rotas não alteram o prazo após a criação.
 
+A partir de `ends_at`, `GET /user` deixa de retornar o vínculo como atual. Integrantes ativos ou em preparação podem criar outro grupo ou aceitar um convite imediatamente, mesmo antes do cron. A primeira dessas operações ou o cron marca o grupo iniciado como `completed` e o rascunho vencido como `canceled`. Os vínculos restantes passam a `archived` sem registrar saída voluntária. Cada autor mantém acesso à própria carta pela rota da cápsula do grupo anterior.
+
 ## Concluir o onboarding
 
 Ao abrir o formulário, guarde o `membership.id` recebido de `GET /groups/:id/onboarding`. Envie esse mesmo valor como `membership_id` ao concluir. Se o vínculo mudar, descarte o formulário antigo e solicite nova confirmação antes de enviar dados privados.

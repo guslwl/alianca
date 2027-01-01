@@ -49,6 +49,7 @@ Envie `Authorization: Bearer <CRON_SECRET>`. A validação usa `timingSafeEqual`
 
 1. **Lease distribuído (`cron_locks`)**: grava `lock_name = 'cron_tick'` com expiração de 4 minutos via `ON CONFLICT ... WHERE locked_until <= statement_timestamp()` e libera apenas se `owner_id` coincidir. Compatível com PgBouncer em transaction pooling.
 2. **Fase A (SQL puro, sem I/O externo, teto de 10s para fechamentos)**:
+   - Encerra até 100 grupos com `ends_at <= statement_timestamp()` por execução e arquiva seus vínculos atuais na mesma transação. Grupos bloqueados ficam para outra execução. O encerramento independe do processamento do último ciclo.
    - Reaproveita uma única conexão não transacional para o lease, as consultas de enfileiramento e a limpeza.
    - `cycle_open`: enfileira avisos para integrantes ativos elegíveis enquanto `opens_at <= NOW() < closes_at` e o grupo está ativo antes de `ends_at` (`dedupe_key = "open:{cycle_id}:{user_id}"`).
    - `cycle_grace`: enfileira o aviso final para elegíveis sem check-in enquanto `closes_at <= NOW() < grace_ends_at` (`dedupe_key = "grace:{cycle_id}:{user_id}"`).

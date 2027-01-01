@@ -560,13 +560,23 @@ export function updateGoal(
 
       const {
         rows: [existing],
-      } = await client.query<GoalDbRow & { group_ended: boolean }>(
-        `SELECT ${goalSelectColumns("$3")}, (statement_timestamp() >= $4) AS group_ended
+      } = await client.query<
+        GoalDbRow & { group_ended: boolean; deadline_changed: boolean }
+      >(
+        `SELECT ${goalSelectColumns("$3")}, (statement_timestamp() >= $4) AS group_ended,
+           ($5::date IS NOT NULL AND g.deadline_at <> (($5::date + time '09:00') AT TIME ZONE $6)) AS deadline_changed
          FROM goals g
          JOIN group_members m ON m.id = g.group_member_id
          WHERE g.id = $1 AND m.group_id = $2
          FOR UPDATE OF g`,
-        [goalId, groupId, current.membership.id, group.ends_at],
+        [
+          goalId,
+          groupId,
+          current.membership.id,
+          group.ends_at,
+          input.deadline_at,
+          group.timezone,
+        ],
       );
 
       if (!existing) {
@@ -677,6 +687,18 @@ export function updateGoal(
           : existing.private_notes;
       const nextStatus = input.status ?? existing.status;
       const nextIsAnchor = input.is_anchor ? true : existing.is_anchor;
+      if (
+        group.status === "active" &&
+        nextIsAnchor &&
+        (nextTitle !== existing.title ||
+          nextUnit !== existing.unit ||
+          existing.deadline_changed)
+      ) {
+        throw new ConflictError({
+          message:
+            "Após o início do grupo, o título, o prazo e a unidade da meta âncora não podem mudar.",
+        });
+      }
 
       const {
         rows: [updated],
@@ -723,7 +745,7 @@ export function updateGoal(
           nextPrivateNotes,
           nextStatus,
           nextIsAnchor,
-          input.deadline_at ?? null,
+          existing.deadline_changed ? input.deadline_at : null,
           group.timezone,
           group.ends_at,
           existing.deadline_at,

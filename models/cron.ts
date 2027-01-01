@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Client } from "pg";
 import database, { type QueryExecutor } from "@/infra/database";
 import { scheduleNextCycle } from "@/models/cycle";
+import { closeExpiredGroups } from "@/models/group-expiry";
 import {
   DEFAULT_BUDGET_MS,
   dispatchOutbox,
@@ -419,7 +420,7 @@ export async function runCronTick(): Promise<CronTickResult> {
       return { ok: true, skipped: true };
     }
 
-    // Phase A: pure SQL enqueueing, cycle closing, and retention cleanup.
+    await database.withTransaction(closeExpiredGroups);
     const cycleOpen = await enqueueCycleOpenNotifications(initialClient);
     const cycleGrace = await enqueueCycleGraceNotifications(initialClient);
     const closure = await closeExpiredCycles(initialClient, phaseADeadlineMs);

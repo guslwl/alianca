@@ -622,6 +622,15 @@ describe("POST /api/v1/cron/tick", () => {
     await clearMailbox();
 
     const endedBody = await expectTickRan();
+    expect(
+      (
+        await queryTestDatabase(
+          `SELECT g.status, m.status AS member FROM groups g
+       JOIN group_members m ON m.group_id = g.id WHERE g.id = $1`,
+          [groupId],
+        )
+      ).rows,
+    ).toEqual(Array(2).fill({ status: "completed", member: "archived" }));
     expect(endedBody.cycles_closed).toBe(1);
     expect(endedBody.cycles_scheduled).toBe(0);
     expect(endedBody.enqueued.cycle_zero_submissions).toBe(0);
