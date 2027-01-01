@@ -14,7 +14,7 @@ interface MigrationResponseItem {
   timestamp: number;
 }
 
-const MIGRATIONS_DIR = path.resolve(process.cwd(), "db", "migrations");
+const MIGRATIONS_DIR = path.resolve(process.cwd(), "infra", "migrations");
 const TEST_MIGRATION_TIMESTAMP = 9999999999001;
 const TEST_MIGRATION_NAME = `${TEST_MIGRATION_TIMESTAMP}_e2e_get_pending_check`;
 const TEST_MIGRATION_FILE = path.join(
@@ -28,6 +28,10 @@ describe("GET /api/v1/migrations", () => {
 
   beforeAll(async () => {
     server = await startTestServer();
+    const response = await fetch(`${server.baseUrl}/api/v1/migrations`, {
+      method: "POST",
+    });
+    await response.body?.cancel();
   }, TEST_SERVER_HOOK_TIMEOUT_MS);
 
   afterEach(async () => {
@@ -79,7 +83,7 @@ describe("GET /api/v1/migrations", () => {
     const body = (await response.json()) as MigrationResponseItem[];
     expect(body).toEqual([
       {
-        path: `db/migrations/${TEST_MIGRATION_NAME}.sql`,
+        path: `infra/migrations/${TEST_MIGRATION_NAME}.sql`,
         name: TEST_MIGRATION_NAME,
         timestamp: TEST_MIGRATION_TIMESTAMP,
       },

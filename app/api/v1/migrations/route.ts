@@ -5,7 +5,7 @@ import database from "@/infra/database";
 
 export const dynamic = "force-dynamic";
 
-const MIGRATIONS_DIR = path.resolve(process.cwd(), "db", "migrations");
+const MIGRATIONS_DIR = path.resolve(process.cwd(), "infra", "migrations");
 const MIGRATIONS_TABLE = "pgmigrations";
 
 type RunnerMigration = Awaited<ReturnType<typeof runner>>[number];

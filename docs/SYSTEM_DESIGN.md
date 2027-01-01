@@ -370,7 +370,7 @@ O cron **não precisa** rodar às 18:00 exatas para o usuário conseguir enviar 
 │   └── api/
 │       └── cron/tick/route.ts       # Worker 1x/hora (lease + outbox)
 ├── components/                      # Componentes compartilhados do Design System (unslop-ui)
-├── db/
+├── infra/
 │   └── migrations/                  # Migrations SQL do node-pg-migrate
 ├── lib/
 │   ├── db/                          # Pool pg (max: 3, globalThis) + withTransaction()
