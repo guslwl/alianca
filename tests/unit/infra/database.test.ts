@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { normalizeDatabaseUrl } from "@/infra/database";
 
+function getThrownError(fn: () => unknown): Error {
+  try {
+    fn();
+  } catch (error) {
+    return error as Error;
+  }
+
+  throw new Error("Expected function to throw.");
+}
+
 describe("normalizeDatabaseUrl", () => {
   it("trims surrounding whitespace from a valid postgresql URL", () => {
     expect(
@@ -23,13 +33,13 @@ describe("normalizeDatabaseUrl", () => {
       ),
     ).toThrow(/must not be wrapped in quotes/);
 
-    try {
+    const error = getThrownError(() =>
       normalizeDatabaseUrl(
         "'postgresql://user:supersecret@db.example.com/mydb'",
-      );
-    } catch (error) {
-      expect((error as Error).message).not.toContain("supersecret");
-    }
+      ),
+    );
+    expect(error.message).toMatch(/must not be wrapped in quotes/);
+    expect(error.message).not.toContain("supersecret");
   });
 
   it("rejects values prefixed with psql", () => {
@@ -59,10 +69,10 @@ describe("normalizeDatabaseUrl", () => {
       normalizeDatabaseUrl("postgresql://user:bad:pass@host:notaport/mydb"),
     ).toThrow(/malformed URL/);
 
-    try {
-      normalizeDatabaseUrl("postgresql://user:supersecret@host:notaport/mydb");
-    } catch (error) {
-      expect((error as Error).message).not.toContain("supersecret");
-    }
+    const error = getThrownError(() =>
+      normalizeDatabaseUrl("postgresql://user:supersecret@host:notaport/mydb"),
+    );
+    expect(error.message).toMatch(/malformed URL/);
+    expect(error.message).not.toContain("supersecret");
   });
 });
