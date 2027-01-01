@@ -1,3 +1,7 @@
+import {
+  fetchMigrations,
+  migrateTestDatabase,
+} from "@/tests/helpers/migrations";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -28,10 +32,7 @@ describe("POST /api/v1/migrations", () => {
 
   beforeAll(async () => {
     server = await startTestServer();
-    const response = await fetch(`${server.baseUrl}/api/v1/migrations`, {
-      method: "POST",
-    });
-    await response.body?.cancel();
+    await migrateTestDatabase(server.baseUrl);
   }, TEST_SERVER_HOOK_TIMEOUT_MS);
 
   afterEach(async () => {
@@ -58,12 +59,25 @@ describe("POST /api/v1/migrations", () => {
     }
   });
 
+  it.each(["", "Basic invalid", "Bearer wrong", "Bearer " + "x".repeat(64)])(
+    "rejects invalid authorization (%s)",
+    async (authorization) => {
+      const response = await fetch(`${server!.baseUrl}/api/v1/migrations`, {
+        method: "POST",
+        headers: authorization ? { authorization } : {},
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toBe("Bearer");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(await response.json()).toEqual({ error: "Unauthorized." });
+    },
+  );
+
   it("returns 200 with an empty array when there are no pending migrations", async () => {
-    const response = await fetch(`${server!.baseUrl}/api/v1/migrations`, {
-      method: "POST",
-    });
+    const response = await fetchMigrations(server!.baseUrl, "POST");
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
     expect(response.headers.get("content-type")).toContain("application/json");
 
     const body = (await response.json()) as MigrationResponseItem[];
@@ -77,9 +91,13 @@ describe("POST /api/v1/migrations", () => {
       "utf8",
     );
 
-    const firstResponse = await fetch(`${server!.baseUrl}/api/v1/migrations`, {
+    const denied = await fetch(`${server!.baseUrl}/api/v1/migrations`, {
       method: "POST",
     });
+    expect(denied.status).toBe(401);
+    await denied.body?.cancel();
+
+    const firstResponse = await fetchMigrations(server!.baseUrl, "POST");
 
     expect(firstResponse.status).toBe(201);
     expect(firstResponse.headers.get("content-type")).toContain(
@@ -101,14 +119,12 @@ describe("POST /api/v1/migrations", () => {
     );
     expect(tableCheck.rows[0]?.regclass).toBe(TEST_TABLE_NAME);
 
-    const secondResponse = await fetch(`${server!.baseUrl}/api/v1/migrations`, {
-      method: "POST",
-    });
+    const secondResponse = await fetchMigrations(server!.baseUrl, "POST");
     expect(secondResponse.status).toBe(200);
     const secondBody = (await secondResponse.json()) as MigrationResponseItem[];
     expect(secondBody).toEqual([]);
 
-    const getResponse = await fetch(`${server!.baseUrl}/api/v1/migrations`);
+    const getResponse = await fetchMigrations(server!.baseUrl, "GET");
     expect(getResponse.status).toBe(200);
     const getBody = (await getResponse.json()) as MigrationResponseItem[];
     expect(getBody).toEqual([]);

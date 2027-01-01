@@ -21,6 +21,22 @@
 | **Notificações & E-mail (v1.0)** | **Resend** em produção (Transactional Outbox + `Idempotency-Key`) + **Mailpit** (Docker SMTP) em dev/test | Testes E2E reais sem mocks (Vitest lê o e-mail entregue no Mailpit via API HTTP). 100% compatível com iOS/Android sem depurar Web Push na v1.0 (_Web Push fica para v1.1_).             |
 | **Agendamento (Cron)**           | **Cloudflare Workers Cron Trigger (1x/hora)** → `POST /api/v1/cron/tick`                                  | Gratuito e **não auto-desativa** (ao contrário do GitHub Actions após 60 dias sem commit). Estado da janela é derivado de `NOW()` — o cron só processa e-mails e fechamento de ciclos.  |
 
+### Acesso às migrações
+
+`GET /api/v1/migrations` lista as pendências e `POST /api/v1/migrations` aplica as migrações. Ambos exigem `Authorization: Bearer <MIGRATIONS_SECRET>` antes de conectar ao banco. O acesso independe das contas e sessões da aplicação, inclusive na primeira instalação.
+
+Configure `MIGRATIONS_SECRET` no servidor antes do deploy. Use um valor aleatório exclusivo por ambiente (por exemplo, 32 bytes em hexadecimal). Guarde uma cópia no gerenciador de senhas para uso via HTTPS. Sem configuração, o servidor retorna `503`. Com credencial ausente ou inválida, retorna `401`.
+
+No PowerShell, carregue a URL do ambiente em `APP_URL` e o segredo em `MIGRATIONS_SECRET`. Confira a lista antes de executar o segundo comando de requisição.
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:MIGRATIONS_SECRET" }
+Invoke-RestMethod -Method Get -Uri "$env:APP_URL/api/v1/migrations" -Headers $headers
+Invoke-RestMethod -Method Post -Uri "$env:APP_URL/api/v1/migrations" -Headers $headers
+```
+
+Em `next dev` fora da Vercel, sem segredo configurado, o acesso aceita apenas um Host local e, quando presente, uma origem correspondente. `npm test` gera uma credencial temporária por execução.
+
 ### Diagrama de Arquitetura
 
 ```mermaid

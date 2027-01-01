@@ -76,6 +76,7 @@ try {
     APP_ENV: "test",
     VERCEL: "0",
     RESEND_API_KEY: "",
+    MIGRATIONS_SECRET: randomBytes(32).toString("hex"),
     TEST_RUN_ID: runId,
     TEST_BASE_URL: baseUrl,
     APP_URL: baseUrl,

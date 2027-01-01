@@ -1,3 +1,4 @@
+import { migrateTestDatabase } from "@/tests/helpers/migrations";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { queryTestDatabase } from "@/tests/helpers/database";
 import {
@@ -16,10 +17,7 @@ describe("POST /api/v1/magic-links", () => {
 
   beforeAll(async () => {
     server = await startTestServer();
-    const response = await fetch(`${server.baseUrl}/api/v1/migrations`, {
-      method: "POST",
-    });
-    await response.body?.cancel();
+    await migrateTestDatabase(server.baseUrl);
   }, TEST_SERVER_HOOK_TIMEOUT_MS);
 
   beforeEach(async () => {

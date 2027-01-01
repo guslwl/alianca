@@ -1,3 +1,4 @@
+import { migrateTestDatabase } from "@/tests/helpers/migrations";
 import { Client } from "pg";
 import { getTestEnvironment } from "@/tests/helpers/environment";
 import { confirmToken, requestToken } from "@/tests/helpers/auth";
@@ -19,10 +20,7 @@ describe("GET /api/v1/user", () => {
 
   beforeAll(async () => {
     server = await startTestServer();
-    const response = await fetch(`${server.baseUrl}/api/v1/migrations`, {
-      method: "POST",
-    });
-    await response.body?.cancel();
+    await migrateTestDatabase(server.baseUrl);
   }, TEST_SERVER_HOOK_TIMEOUT_MS);
 
   beforeEach(async () => {

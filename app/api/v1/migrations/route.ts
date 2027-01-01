@@ -2,6 +2,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { runner } from "node-pg-migrate";
 import database from "@/infra/database";
+import { migrationAccess } from "@/infra/migration-access";
 
 export const dynamic = "force-dynamic";
 
@@ -48,29 +49,40 @@ async function runMigrations(
   }
 }
 
-export async function GET(): Promise<NextResponse> {
-  try {
-    const pendingMigrations = await runMigrations(true);
-    return NextResponse.json(pendingMigrations, { status: 200 });
-  } catch (error) {
-    console.error("Failed to list pending migrations:", error);
+async function handleMigrations(request: Request, dryRun: boolean) {
+  const headers = new Headers({ "Cache-Control": "no-store" });
+  const access = migrationAccess(request);
+  if (access === "unavailable") {
     return NextResponse.json(
-      { error: "Failed to list pending migrations." },
-      { status: 500 },
+      { error: "Migrations unavailable." },
+      { status: 503, headers },
     );
+  }
+  if (access === "unauthorized") {
+    headers.set("WWW-Authenticate", "Bearer");
+    return NextResponse.json(
+      { error: "Unauthorized." },
+      { status: 401, headers },
+    );
+  }
+
+  try {
+    const migrations = await runMigrations(dryRun);
+    const status = !dryRun && migrations.length > 0 ? 201 : 200;
+    return NextResponse.json(migrations, { status, headers });
+  } catch (error) {
+    const message = dryRun
+      ? "Failed to list pending migrations."
+      : "Failed to run migrations.";
+    console.error(message, error);
+    return NextResponse.json({ error: message }, { status: 500, headers });
   }
 }
 
-export async function POST(): Promise<NextResponse> {
-  try {
-    const migratedMigrations = await runMigrations(false);
-    const status = migratedMigrations.length > 0 ? 201 : 200;
-    return NextResponse.json(migratedMigrations, { status });
-  } catch (error) {
-    console.error("Failed to run migrations:", error);
-    return NextResponse.json(
-      { error: "Failed to run migrations." },
-      { status: 500 },
-    );
-  }
+export function GET(request: Request) {
+  return handleMigrations(request, true);
+}
+
+export function POST(request: Request) {
+  return handleMigrations(request, false);
 }
