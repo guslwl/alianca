@@ -9,32 +9,34 @@
 
 ### Decisões Fechadas
 
-| Camada                          | Escolha                                                                                                       | Motivo                                                                                                                                                                                 |
-| :------------------------------ | :------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **App Fullstack**               | Next.js 16 (App Router) + React 19 + TypeScript (`strict: true`)                                              | Já configurado no repositório ([AGENTS.md](../AGENTS.md)); Server Components por padrão.                                                                                               |
-| **Hospedagem**                  | Vercel                                                                                                        | Deploy simples, HTTPS automático, ótimo free-tier.                                                                                                                                     |
-| **Banco de Dados**              | PostgreSQL gerenciado (Neon ou Supabase)                                                                      | Transações ACID, `CHECK` constraints e `UNIQUE PARTIAL INDEX`, **sem triggers PL/pgSQL** (regras centralizadas em `lib/domain/` + testes contra Postgres real).                        |
-| **Acesso a Dados & Migrations** | `pg` (SQL parametrizado tipado) + `node-pg-migrate`                                                           | Sem ORM. Duas URLs separadas: `DATABASE_URL` (transaction pooler, `max: 3`, cache `globalThis`) para runtime e `DIRECT_DATABASE_URL` para `node-pg-migrate`.                           |
-| **Validação**                   | `zod`                                                                                                         | Validação estrita na borda de Server Actions, Route Handlers e variáveis de ambiente.                                                                                                  |
-| **Autenticação (v1.0)**         | **Magic Link por e-mail via Resend** + tabela `sessions` (`node:crypto`)                                      | Zero senha, zero `scrypt`, zero tela de reset, zero `username`. Resolve cadastro, login e verificação de e-mail em um único fluxo com baixíssimo atrito no celular.                    |
-| **Notificações (v1.0)**         | **Resend** (E-mail transacional com **Transactional Outbox** + `Idempotency-Key`) + atalho de WhatsApp no app | 100% compatível com iOS/Android sem depurar Service Worker/VAPID na v1.0 (_Web Push fica para v1.1_).                                                                                  |
-| **Agendamento (Cron)**          | **Cloudflare Workers Cron Trigger (1x/hora)** → `POST /api/cron/tick`                                         | Gratuito e **não auto-desativa** (ao contrário do GitHub Actions após 60 dias sem commit). Estado da janela é derivado de `NOW()` — o cron só processa e-mails e fechamento de ciclos. |
+| Camada                           | Escolha                                                                                                   | Motivo                                                                                                                                                                                  |
+| :------------------------------- | :-------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **App Fullstack**                | Next.js 16 (App Router) + React 19 + TypeScript (`strict: true`)                                          | Já configurado no repositório ([AGENTS.md](../AGENTS.md)); Server Components + API REST convencional em `app/api/v1/`.                                                                  |
+| **Hospedagem**                   | Vercel                                                                                                    | Deploy simples, HTTPS automático, ótimo free-tier.                                                                                                                                      |
+| **Banco de Dados**               | PostgreSQL gerenciado (Neon ou Supabase)                                                                  | Transações ACID, `CHECK` constraints e `UNIQUE PARTIAL INDEX`, **sem triggers PL/pgSQL** (regras centralizadas em `models/` + testes E2E contra Postgres real).                         |
+| **Acesso a Dados & Migrations**  | `pg` (SQL parametrizado tipado) + `node-pg-migrate`                                                       | Sem ORM. Conexão em `infra/database.ts`; duas URLs em produção: `DATABASE_URL` (transaction pooler, `max: 3`, cache `globalThis`) para runtime e `DIRECT_DATABASE_URL` para migrations. |
+| **Validação**                    | `zod`                                                                                                     | Validação estrita na borda dos Route Handlers (`app/api/v1/`), models e variáveis de ambiente.                                                                                          |
+| **Autenticação (v1.0)**          | **Magic Link por e-mail (`GET -> POST`)** + tabela `sessions` (`node:crypto`)                             | Zero senha, zero `scrypt`, zero tela de reset, zero `username`. Página `GET /auth/verify` confirma via `POST /api/v1/sessions` (imune a scanners de e-mail que clicam em links).        |
+| **Autorização (v1.0)**           | **Políticas centralizadas (`models/authorization.ts`) + Projeções SQL/DTO**                               | Modelo contextual por identidade, estado no grupo (`preparing`/`active`), papel (`owner`/`member`), posse e tempo (BeReal / Cápsula), sem depender de `proxy.ts` como barreira única.   |
+| **Notificações & E-mail (v1.0)** | **Resend** em produção (Transactional Outbox + `Idempotency-Key`) + **Mailpit** (Docker SMTP) em dev/test | Testes E2E reais sem mocks (Vitest lê o e-mail entregue no Mailpit via API HTTP). 100% compatível com iOS/Android sem depurar Web Push na v1.0 (_Web Push fica para v1.1_).             |
+| **Agendamento (Cron)**           | **Cloudflare Workers Cron Trigger (1x/hora)** → `POST /api/v1/cron/tick`                                  | Gratuito e **não auto-desativa** (ao contrário do GitHub Actions após 60 dias sem commit). Estado da janela é derivado de `NOW()` — o cron só processa e-mails e fechamento de ciclos.  |
 
 ### Diagrama de Arquitetura
 
 ```mermaid
 flowchart TB
-    User["Usuario Mobile / Browser"] -->|HTTPS / Server Actions| Next["Next.js App Router (Vercel)"]
-    Cron["Cloudflare Cron Trigger (1x/hora)"] -->|"POST /api/cron/tick (Bearer CRON_SECRET)"| Next
+    User["Usuario Mobile / Browser"] -->|HTTPS / REST /api/v1| Next["Next.js App Router (Vercel)"]
+    Cron["Cloudflare Cron Trigger (1x/hora)"] -->|"POST /api/v1/cron/tick (Bearer CRON_SECRET)"| Next
 
     subgraph AppCore["Camada de Aplicacao (Next.js)"]
-      Next --> Auth["lib/auth (Magic Link + Cookie __Host- HttpOnly)"]
-      Next --> Domain["lib/domain (Regras, BeReal, Outbox, Cron Tick)"]
-      Domain --> Repo["lib/db (pg Pool max=3 + SQL Tipado)"]
+      Next --> Controller["infra/controller.ts + infra/errors.ts"]
+      Controller --> Auth["models/magic-link.ts + session.ts + authorization.ts"]
+      Auth --> Domain["models/ (groups, goals, checkins, cycles, cron)"]
+      Domain --> Infra["infra/database.ts (pg) + infra/email.ts"]
     end
 
-    Repo --> PG[("PostgreSQL (Neon / Supabase Pooled)")]
-    Domain -->|"Batch + Idempotency-Key"| Resend["Resend (Magic Link, Lembretes, Faltas, Apoio)"]
+    Infra --> PG[("PostgreSQL (Docker local / Neon-Supabase prod)")]
+    Infra -->|"SMTP (dev/test) ou Batch + Idempotency-Key (prod)"| Mail["Mailpit (dev/test) / Resend (prod)"]
 ```
 
 ---
@@ -49,7 +51,7 @@ Reduzido de 18 para **12 tabelas diretas**, mantendo integridade referencial, `C
 CREATE TABLE users (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email       TEXT NOT NULL UNIQUE CHECK (email = lower(trim(email))),
-  name        TEXT NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 80),
+  name        TEXT CHECK (name IS NULL OR char_length(trim(name)) BETWEEN 1 AND 80), -- NULL no 1o login; obrigatorio no onboarding/criacao de grupo
   timezone    TEXT NOT NULL DEFAULT 'America/Sao_Paulo',
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -99,7 +101,7 @@ CREATE TABLE groups (
   timezone               TEXT NOT NULL DEFAULT 'America/Sao_Paulo',
   window_start_dow       SMALLINT NOT NULL DEFAULT 5 CHECK (window_start_dow BETWEEN 0 AND 6), -- 5 = Sexta
   window_start_hour      SMALLINT NOT NULL DEFAULT 18 CHECK (window_start_hour BETWEEN 0 AND 23),
-  ends_at                TIMESTAMPTZ NOT NULL,      -- 09:00 local do ultimo dia (imutavel em lib/domain apos active)
+  ends_at                TIMESTAMPTZ NOT NULL,      -- 09:00 local do ultimo dia (imutavel em models/ apos active)
   started_at             TIMESTAMPTZ,
   created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -290,9 +292,49 @@ CREATE INDEX idx_outbox_pending ON notification_outbox (next_retry_at)
 
 ---
 
-## 3. Regras Críticas em `lib/domain/` (Sem Triggers PL/pgSQL)
+## 3. Autenticação, Autorização e Regras Críticas em `models/` (Sem Triggers PL/pgSQL)
 
-### 3.1 Estado do Ciclo Derivado de `NOW()` (Zero atraso na abertura)
+### 3.1 Camada de Autenticação (Magic Link `GET -> POST` + Sessão)
+
+Fluxo desenhado para baixo atrito no celular, sem senhas e imune a scanners de e-mail (como Outlook Safe Links) que disparam `GET` automático e invalidariam tokens antes do clique humano:
+
+1. **`POST /api/v1/magic-links`**:
+   - Valida `{ email, redirect_to? }` com `zod` (`email` normalizado via `lower(trim(email))`; `redirect_to` aceito somente se casar com `/^\/(?!\/)/`, bloqueando _open redirect_).
+   - Consome cota atômica em `models/rate-limit.ts` (por IP e por e-mail na tabela `rate_limits`); excedendo o limite, retorna `429`.
+   - Gera token criptográfico de 32 bytes (`node:crypto`), persiste **somente o hash SHA-256** em `magic_links` (`expires_at = NOW() + INTERVAL '15 minutes'`) e envia `${APP_URL}/auth/verify?token=<raw>` via `infra/email.ts`.
+   - Responde sempre `202` com mensagem genérica, evitando enumeração de contas.
+2. **`GET /auth/verify?token=...`** _(não muta estado)_:
+   - Renderiza uma confirmação minimalista (_"Entrar na Aliança"_) cujo botão envia `{ token }` via `POST /api/v1/sessions`.
+3. **`POST /api/v1/sessions`**:
+   - Dentro de transação:
+     - Consome o token atomicamente (`UPDATE magic_links SET used_at = NOW() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > NOW() RETURNING email, redirect_to`). Se `0` linhas, responde `401`.
+     - Executa `user.findOrCreateByEmail(email)` (`users.name` inicia `NULL` no primeiro acesso e se torna obrigatório no onboarding ou criação de grupo antes de o membro virar `active`).
+     - Cria sessão em `sessions` (token opaco de 32 bytes → persiste apenas o **SHA-256**, validade de 30 dias).
+   - Define cookie `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age=2592000`, `Secure` em produção (`__Host-alianca_session` em HTTPS; `alianca_session` em dev/test HTTP para compatibilidade com `http://127.0.0.1` no Vitest).
+   - Responde `201` com `{ user, redirect_to }`.
+4. **`DELETE /api/v1/sessions`** e **`GET /api/v1/user`**:
+   - `DELETE /api/v1/sessions` remove a sessão pelo hash do cookie e expira o cookie (`Max-Age=0`).
+   - `GET /api/v1/user` valida o cookie via `session.findOneValidByToken()` (com renovação deslizante barata apenas quando faltar `< 15 dias`), carrega o `Actor` e responde `200` (ou `401`).
+5. **Infra de E-mail Real para Dev e Testes E2E (`infra/email.ts`)**:
+   - Em **dev/test**, envia via SMTP para o **Mailpit** rodando no Docker (`compose.yaml`, SMTP `:1025`, Web UI + REST API `:8025`). Os testes E2E no Vitest leem o e-mail real via `GET /api/v1/messages` do Mailpit (zero mocks).
+   - Em **produção**, troca apenas o transporte para **Resend** com `Idempotency-Key`.
+
+### 3.2 Camada de Autorização (`models/authorization.ts`)
+
+No Next.js 16, `proxy.ts` atua apenas como conveniência de UX (redirects otimistas). Toda verificação real de segurança acontece no servidor via `infra/controller.ts` + `models/authorization.ts`, com erros tipados em `infra/errors.ts` (`UnauthorizedError` `401`, `ForbiddenError` `403`, `NotFoundError` `404`, `ValidationError` `400`, `ConflictError` `409`, `TooManyRequestsError` `429`).
+
+Como RBAC puro (`owner`/`member`) não cobre as regras do Aliança, a autorização usa um **`Actor`** (`{ user, membership }` ou anônimo `{ user: null, membership: null }`) em dois pilares:
+
+1. **Políticas explícitas (`can(actor, feature, resource?)` / `assertCan(...)`):**
+   - **Identidade:** `create:group` e `accept:invite` exigem usuário autenticado sem vínculo `preparing | active` em outro grupo.
+   - **Estado no grupo:** `read:mural`, `create:checkin` e `read:group` exigem `membership.status === 'active'` (membro `preparing` fica restrito ao onboarding e **não** acessa mural, metas de terceiros nem pedidos de ajuda).
+   - **Papel (`owner`):** `start:group` e `rotate:invite_code` exigem `membership.role === 'owner'`.
+   - **Posse e tempo:** `update:goal`, `read:goal_private_notes` e `edit:hope_note` exigem `resource.group_member_id === actor.membership.id`; `read:letter` exige posse **e** `now >= group.ends_at`; `edit:checkin` exige posse **e** `phase ∈ {'open', 'grace'}`.
+2. **Projeção explícita na saída (SQL + DTO — Anti-Vazamento):**
+   - **Nunca usar `SELECT *`** em queries que alimentam rotas ou Client Components.
+   - DTOs separados (`OwnerGoalDTO` vs. `PublicGoalDTO`, `MuralVeiledDTO` vs. `MuralFullDTO`) garantem que `private_notes`, `hope_note`, `letter_content` (antes de `ends_at`) e `why_context` (quando `why_is_public = false`) sequer saiam da query SQL quando o `actor` não tem permissão.
+
+### 3.3 Estado do Ciclo Derivado de `NOW()` (Zero atraso na abertura)
 
 O estado efetivo de um ciclo é sempre uma função pura (`getCyclePhase(cycle, now)`):
 
@@ -303,30 +345,26 @@ O estado efetivo de um ciclo é sempre uma função pura (`getCyclePhase(cycle, 
 
 O cron **não precisa** rodar às 18:00 exatas para o usuário conseguir enviar seu check-in — a janela abre no segundo exato pelo relógio, e as fronteiras `opens_at` / `closes_at` / `grace_ends_at` são calculadas ancoradas no _wall-clock_ do fuso IANA validado (`Intl.supportedValuesOf('timeZone')`), imunes a Horário de Verão (DST).
 
-### 3.2 Blindagem de Privacidade, BeReal e Autorização
+### 3.4 Blindagem de BeReal, Edição e Concorrência
 
-1. **Guardas explícitos por recurso:**
-   - `requireActiveMember(userId)`: exige `group_members.status = 'active'` (membro `preparing` **não** acessa mural, metas nem pedidos de ajuda).
-   - `requireGoalOwner(memberId, goalId)`: garante que `submitCheckIn` e edições só alteram metas ativas do próprio usuário.
-   - **Nunca usar `SELECT *` em Server Components:** DTOs separados (`OwnerGoalDTO` vs `PublicGoalDTO`) evitam serialização acidental de `private_notes`, `hope_note` ou `letter_content` no payload RSC (`__next_f`).
-2. **Projeção do Mural (`getCycleMural`) — Correção da Colisão C4:**
+1. **Projeção do Mural (`getCycleMural`) — Correção da Colisão C4:**
    - Se o ciclo está `open` ou `grace` e o viewer ainda **não** enviou check-in:
      - Retorna cabeçalhos de presença + **somente** `check_in_entries` onde `status = 'stuck' AND requested_help = TRUE`;
      - Comentários visíveis no estado velado são filtrados estritamente por **`check_in_entry_id = helpEntry.id`** — comentários feitos sobre outras metas do mesmo check-in jamais vazam.
    - Se o viewer já enviou (ou o ciclo fechou): retorna o mural completo.
-3. **Projeção da Aba Grupo (`getGroupOverview`) — Zero Snapshot Complexo:**
+2. **Projeção da Aba Grupo (`getGroupOverview`) — Zero Snapshot Complexo:**
    - Membros sempre ordenados por `joined_at ASC`.
    - Se existe ciclo `open | grace` no qual o viewer (elegível) ainda não enviou check-in, a aba Grupo exibe a Meta Âncora de cada amigo **sem os números/barras atualizados**, mostrando _"Atualizado após seu check-in"_ — eliminando qualquer vazamento pré-desbloqueio sem criar tabelas temporais.
-4. **Edição Pós-Envio Simplificada:**
+3. **Edição Pós-Envio Simplificada:**
    - O usuário pode editar livremente seu check-in (textos, valores e marcos recém-marcados) **enquanto o ciclo estiver em `open` ou `grace`**, gravando `check_ins.edited_at = NOW()` (selo `"Editado"`). Quando `now >= grace_ends_at`, o check-in congela definitivamente.
-5. **Serialização contra Race Conditions (`FOR UPDATE`):**
+4. **Serialização contra Race Conditions (`FOR UPDATE`):**
    - Aceitar convite (`<= 8` membros em `preparing | active`), iniciar grupo e sair do grupo adquirem `SELECT id FROM groups WHERE id = $1 FOR UPDATE`.
    - Criar meta (`<= 5` metas ativas) adquire `SELECT id FROM group_members WHERE id = $1 FOR UPDATE`.
    - Em `leaveGroup`: marca o membro como `left` **primeiro** e, se era `owner`, promove o membro `active` mais antigo (evitando colisão em `uq_group_single_owner`).
 
 ---
 
-## 4. Cron 1x/hora + Transactional Outbox (`/api/cron/tick`)
+## 4. Cron 1x/hora + Transactional Outbox (`/api/v1/cron/tick`)
 
 ### Fluxo Seguro em Serverless (Neon/Supabase Pooled + Vercel)
 
@@ -342,50 +380,67 @@ O cron **não precisa** rodar às 18:00 exatas para o usuário conseguir enviar 
    - **Limpeza leve:** apaga linhas expiradas há >7 dias em `sessions`, `magic_links` e `rate_limits`.
 4. **Fase B (Dispatcher Outbox com budget de tempo de 20s):**
    - Faz claim em lote (`LIMIT 25 FOR UPDATE SKIP LOCKED`, `status = 'processing'`, `locked_until = NOW() + 2 min`).
-   - Envia via **Resend Batch API** passando `Idempotency-Key: dedupe_key` (zero duplicidade mesmo em timeout de rede).
+   - Envia via **Resend Batch API** (ou SMTP Mailpit em dev/test) passando `Idempotency-Key: dedupe_key` (zero duplicidade mesmo em timeout de rede).
    - Em erro `429`/`5xx`, incrementa `attempts` com backoff exponencial (até 5 tentativas); em sucesso, marca `status = 'sent', sent_at = NOW()`.
    - **Privacidade nos templates:** nenhum assunto ou preview de e-mail recebe `goal.title`.
 
 ---
 
-## 5. Estrutura de Pastas (Next.js App Router)
+## 5. Estrutura de Pastas (Padrão Convencional do Repositório)
 
 ```text
 .
 ├── app/
-│   ├── layout.tsx                   # Newsreader + Plus Jakarta Sans (next/font), Light/Dark automático
-│   ├── globals.css                  # Tokens CSS ("Caderno de Confiança")
-│   ├── manifest.ts                  # Web App Manifest (PWA instalável básico)
+│   ├── layout.tsx                        # Newsreader + Plus Jakarta Sans (next/font), Light/Dark automático
+│   ├── globals.css                       # Tokens CSS ("Caderno de Confiança")
+│   ├── manifest.ts                       # Web App Manifest (PWA instalável básico)
 │   ├── (auth)/
-│   │   ├── login/page.tsx           # Entrada por Magic Link (e-mail)
-│   │   ├── auth/verify/route.ts     # Consome token Magic Link -> seta cookie __Host-alianca_session
-│   │   └── convite/[token]/page.tsx # OG metadata genérica (sem PII) + aceite + Termo da Aliança
+│   │   ├── login/page.tsx                # Formulário de e-mail (1 campo) -> POST /api/v1/magic-links
+│   │   ├── auth/verify/page.tsx          # GET seguro: confirmação -> POST /api/v1/sessions
+│   │   └── convite/[token]/page.tsx      # OG metadata genérica (sem PII) + aceite + Termo da Aliança
 │   ├── (app)/
-│   │   ├── layout.tsx               # Shell autenticado + navegação inferior (4 abas)
-│   │   ├── onboarding/page.tsx      # Termo + Meta Âncora + Carta Lacrada + Nota de Esperança
-│   │   ├── mural/page.tsx           # Quinzena atual + BeReal + pedido de apoio + sheet de Check-in
-│   │   ├── metas/page.tsx           # Metas SMART + Notas pessoais inline + criação
-│   │   ├── grupo/page.tsx           # Integrantes + Meta Âncora + convite regenerável + saída limpa
-│   │   └── capsula/page.tsx         # Selo da carta lacrada + Nota de Esperança ("Revelar para editar")
+│   │   ├── layout.tsx                    # Shell autenticado + navegação inferior (4 abas)
+│   │   ├── onboarding/page.tsx           # Nome (se NULL) + Termo + Meta Âncora + Carta Lacrada + Nota de Esperança
+│   │   ├── mural/page.tsx                # Quinzena atual + BeReal + pedido de apoio + sheet de Check-in
+│   │   ├── metas/page.tsx                # Metas SMART + Notas pessoais inline + criação
+│   │   ├── grupo/page.tsx                # Integrantes + Meta Âncora + convite regenerável + saída limpa
+│   │   └── capsula/page.tsx              # Selo da carta lacrada + Nota de Esperança ("Revelar para editar")
 │   └── api/
-│       └── cron/tick/route.ts       # Worker 1x/hora (lease + outbox)
-├── components/                      # Componentes compartilhados do Design System (unslop-ui)
+│       └── v1/
+│           ├── status/route.ts           # Healthcheck do banco (já existente)
+│           ├── migrations/route.ts       # Camada de migrations (dry-run / apply)
+│           ├── magic-links/route.ts      # POST: gera token + rate limit + envia e-mail (202 genérico)
+│           ├── sessions/route.ts         # POST: consome token -> cookie | DELETE: logout
+│           ├── user/route.ts             # GET: usuário autenticado + membership atual (ou 401)
+│           └── cron/tick/route.ts        # Worker 1x/hora (lease + outbox)
+├── components/                           # Componentes compartilhados do Design System (unslop-ui)
 ├── infra/
-│   └── migrations/                  # Migrations SQL do node-pg-migrate
-├── lib/
-│   ├── db/                          # Pool pg (max: 3, globalThis) + withTransaction()
-│   ├── auth/                        # magic-link.ts, session.ts (__Host- cookie), rate-limit.ts
-│   ├── domain/                      # groups.ts, goals.ts, checkins.ts, cycles.ts, cron.ts
-│   ├── notifications/               # Resend outbox + templates tipados sem título de meta
-│   └── env.ts                       # Validação Zod (DATABASE_URL, DIRECT_DATABASE_URL, RESEND_API_KEY, CRON_SECRET, APP_URL)
-└── docs/                            # PRODUCT_GUIDELINES.md, DESIGN_SYSTEM.md, SYSTEM_DESIGN.md
+│   ├── database.ts                       # Conexão pg + withTransaction()
+│   ├── errors.ts                         # Erros HTTP/domínio (400, 401, 403, 404, 409, 429, 500)
+│   ├── controller.ts                     # Wrapper de Route Handler: onErrorHandler + auth/can guards
+│   ├── email.ts                          # Transporte SMTP (Mailpit em dev/test) + Resend (prod) + templates sem goal.title
+│   ├── env.ts                            # Validação Zod das variáveis de ambiente
+│   └── migrations/                       # Migrations TypeScript UP-only do node-pg-migrate
+├── models/
+│   ├── user.ts                           # findOneById, findOneByEmail, findOrCreateByEmail, updateName
+│   ├── rate-limit.ts                     # consume(key, limit, windowSec) atômico em Postgres
+│   ├── magic-link.ts                     # create() -> envia e-mail | consume(rawToken) atômico
+│   ├── session.ts                        # create(), findOneValidByToken() (sliding renewal), expire(), cookies
+│   ├── authorization.ts                  # Actor + can(actor, feature, resource?) + assertCan() + projeções DTO
+│   ├── group.ts                          # Ciclo de vida do grupo, convite regenerável, saída + sucessão
+│   ├── goal.ts                           # Metas SMART (numérico + marcos), private_notes, why_is_public
+│   ├── cycle.ts                          # getCyclePhase(cycle, now), wall-clock IANA
+│   ├── checkin.ts                        # Check-in quinzenal, BeReal, edição na janela, comentários isolados
+│   └── cron.ts                           # Lease distribuído + outbox + 3 tarefas v1.0
+├── tests/                                # Testes unitários e E2E reais (Next.js + Postgres + Mailpit)
+└── docs/                                 # PRODUCT_GUIDELINES.md, DESIGN_SYSTEM.md, SYSTEM_DESIGN.md
 ```
 
 ---
 
 ## 6. Escopo v1.0 vs. Backlog v1.1 (GitHub Issues)
 
-- **v1.0 (Lançamento Enxuto — ~2 semanas):** Magic Link + Grupo (`draft → active`, convite regenerável, saída limpa + sucessão) + Onboarding (Termo, Meta Âncora, Carta Lacrada, Nota de Esperança) + Metas SMART (Numérico sobe/desce + Marcos 2–10 + `private_notes` + `why_is_public`) + Check-in Quinzenal (`NOW()`, memória 14d, 4 estados, edição livre na janela) + Mural (BeReal + exceção de ajuda isolada por `check_in_entry_id`, reações, comentários, WhatsApp) + Aba Grupo enxuta + Aba Cápsula (lacrada + Nota de Esperança) + Cron 1x/hora com Outbox/Resend + Testes Vitest contra Postgres real.
+- **v1.0 (Lançamento Enxuto — ~2 semanas):** Magic Link (`GET -> POST`) + Autorização (`models/authorization.ts`) + Grupo (`draft → active`, convite regenerável, saída limpa + sucessão) + Onboarding (Nome, Termo, Meta Âncora, Carta Lacrada, Nota de Esperança) + Metas SMART (Numérico sobe/desce + Marcos 2–10 + `private_notes` + `why_is_public`) + Check-in Quinzenal (`NOW()`, memória 14d, 4 estados, edição livre na janela) + Mural (BeReal + exceção de ajuda isolada por `check_in_entry_id`, reações, comentários, WhatsApp) + Aba Grupo enxuta + Aba Cápsula (lacrada + Nota de Esperança) + Cron 1x/hora com Outbox/Resend + Testes Vitest contra Postgres e Mailpit reais.
 - **v1.1 (Registrado em GitHub Issues após validar 2 quinzenas com grupos reais):**
   1. Recalibração mensal do `M` (ciclos pares, marcos pendentes editáveis/reordenáveis, `goal_events`) + modo `biweekly_frequency`;
   2. Web Push nativo (VAPID + Service Worker + allowlist de endpoints + guia iOS);
@@ -394,7 +449,25 @@ O cron **não precisa** rodar às 18:00 exatas para o usuário conseguir enviar 
   5. Ritual de Encerramento em `ends_at` (abertura das cartas + Nota de Rodapé Pública com confirmação inline de revogação);
   6. Exclusão automatizada de conta (LGPD) em cascata e anonimização.
 
-### Variáveis de Ambiente (`.env.local` — nunca commitar)
+### Variáveis de Ambiente
+
+**Desenvolvimento / Testes (`.env.development` — defaults locais não secretos):**
+
+```bash
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_USER=local_user
+POSTGRES_DB=local_db
+POSTGRES_PASSWORD=local_password
+DATABASE_URL=postgresql://local_user:local_password@localhost:5432/local_db
+APP_URL=http://localhost:3000
+EMAIL_SMTP_HOST=localhost
+EMAIL_SMTP_PORT=1025
+EMAIL_FROM="Aliança <avisos@alianca.local>"
+MAILPIT_API_URL=http://localhost:8025
+```
+
+**Produção (`.env.local` / Vercel — nunca commitar):**
 
 ```bash
 DATABASE_URL="postgresql://...pooler..."          # Runtime Serverless (max: 3)

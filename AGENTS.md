@@ -21,7 +21,8 @@ Read these durable specifications before designing or implementing features:
 - **Path Alias**: `@/*` resolves to the repository root (`./*`).
 - **Next.js Config**: TypeScript configuration in `next.config.ts`.
 - **Database**: Local PostgreSQL 19.0 running in Docker (`compose.yaml`), configured with local-only credentials in `.env.development`. Use `pg` (parameterized typed SQL) and `node-pg-migrate` for versioned migrations — **no ORM abstraction** and **no PL/pgSQL triggers** in v1.0.
-- **Auth & Email**: Native Magic Link authentication (`node:crypto` + `sessions` table) and transactional email via Resend.
+- **Auth, Authorization & Email**: Native Magic Link authentication (`GET /auth/verify` → `POST /api/v1/sessions`, `node:crypto` + `sessions` table), centralized resource/context authorization (`models/authorization.ts`), and transactional email via SMTP/Mailpit in dev/test and Resend in production (`infra/email.ts`).
+- **Module Organization**: Follow the repository's conventional layout — `infra/` (database, email, errors, controller, migrations), `models/` (domain rules, auth, authorization), and `app/api/v1/` (REST Route Handlers).
 - **Package Manager**: `npm` (locked via `package-lock.json`). Use `npm` consistently to avoid lockfile drift.
 
 ## Common Commands
