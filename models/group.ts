@@ -1,0 +1,352 @@
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import database, { type QueryExecutor } from "@/infra/database";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "@/infra/errors";
+import {
+  assertCan,
+  membershipOutput,
+  type ActorMembership,
+  type AuthenticatedActor,
+  type GroupStatus,
+} from "@/models/authorization";
+import { memberName, updateName } from "@/models/user";
+import { localDate, requiredText } from "@/models/validation";
+
+import { acceptsMembersSQL, fitsFirstWindowSQL } from "@/models/group-calendar";
+
+const timezones = new Set<string>([
+  "UTC",
+  ...Intl.supportedValuesOf("timeZone"),
+]);
+export const createGroupSchema = z.strictObject({
+  name: requiredText(2, 60),
+  user_name: memberName.optional(),
+  timezone: z
+    .string()
+    .refine((zone) => timezones.has(zone), "Fuso horário inválido.")
+    .default("America/Sao_Paulo"),
+  ends_at: localDate.optional(),
+});
+
+export interface Group {
+  id: string;
+  name: string;
+  status: GroupStatus;
+  timezone: string;
+  ends_at: Date;
+  started_at: Date | null;
+}
+
+const groupColumns = "id, name, status, timezone, ends_at, started_at";
+const currentStatuses = "status IN ('preparing', 'active')";
+const membershipColumns = `id, group_id AS "groupId", role, status,
+  first_eligible_cycle_number AS "firstEligibleCycleNumber"`;
+
+export type MemberActor = AuthenticatedActor & { membership: ActorMembership };
+
+export async function saveMemberName(
+  client: QueryExecutor,
+  actor: AuthenticatedActor,
+  name?: string,
+) {
+  if (name) await updateName(actor.user.id, name, client);
+  else if (!actor.user.name)
+    throw new ValidationError({ message: "Informe seu nome." });
+}
+
+// Every membership change locks the group first. Re-read the exact membership
+// after waiting, so a stale request cannot act on a new join or a former role.
+export function withCurrentGroup<T>(
+  actor: AuthenticatedActor,
+  groupId: string,
+  access: "read" | "write",
+  run: (client: QueryExecutor, actor: MemberActor, group: Group) => Promise<T>,
+) {
+  const lock = access === "read" ? "FOR SHARE" : "FOR UPDATE";
+  const member = actor.membership;
+  if (member?.groupId !== groupId) throw new ForbiddenError();
+  return database.withTransaction(async (client) => {
+    const {
+      rows: [group],
+    } = await client.query<Group>(
+      `SELECT ${groupColumns} FROM groups WHERE id = $1 ${lock}`,
+      [groupId],
+    );
+    if (!group) throw new NotFoundError();
+    const {
+      rows: [membership],
+    } = await client.query<ActorMembership>(
+      `SELECT ${membershipColumns} FROM group_members
+       WHERE id = $1 AND group_id = $2 AND user_id = $3 AND ${currentStatuses}
+       ${lock}`,
+      [member.id, groupId, actor.user.id],
+    );
+    if (!membership) throw new ForbiddenError();
+    return run(client, { user: actor.user, membership }, group);
+  });
+}
+
+async function join(
+  client: QueryExecutor,
+  groupId: string,
+  userId: string,
+  role: ActorMembership["role"],
+) {
+  const {
+    rows: [member],
+  } = await client.query<ActorMembership>(
+    `INSERT INTO group_members (group_id, user_id, role)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id) WHERE ${currentStatuses} DO NOTHING
+     RETURNING ${membershipColumns}`,
+    [groupId, userId, role],
+  );
+  if (!member)
+    throw new ConflictError({ message: "Você já participa de um grupo." });
+  return membershipOutput(member);
+}
+
+function newInviteCode() {
+  return randomBytes(32).toString("base64url");
+}
+
+// Even the earliest possible Friday window needs until Tuesday 00:00
+// local time for grace, plus the 48-hour buffer before letters open.
+async function fitsFirstWindow(client: QueryExecutor, groupId: string) {
+  const {
+    rows: [result],
+  } = await client.query<{ fits: boolean }>(
+    `SELECT ${fitsFirstWindowSQL} AS fits FROM groups g WHERE id = $1`,
+    [groupId],
+  );
+  return result.fits;
+}
+
+export function createGroup(
+  actor: AuthenticatedActor,
+  input: z.infer<typeof createGroupSchema>,
+) {
+  assertCan(actor, "create:group");
+  return database.withTransaction(async (client) => {
+    await saveMemberName(client, actor, input.user_name);
+    const invite_code = newInviteCode();
+    const {
+      rows: [group],
+    } = await client.query<Group>(
+      `WITH calendar AS (SELECT (now() AT TIME ZONE $2)::date AS today),
+       dates AS (
+         SELECT COALESCE($3::date, CASE WHEN extract(month FROM today) = 12
+           THEN (today + interval '1 year')::date
+           ELSE make_date(extract(year FROM today)::int, 12, 31) END) AS last_day
+         FROM calendar
+       )
+       INSERT INTO groups (name, timezone, ends_at, invite_code)
+       SELECT $1, $2, (last_day + time '09:00') AT TIME ZONE $2, $4 FROM dates
+       RETURNING ${groupColumns}`,
+      [input.name, input.timezone, input.ends_at, invite_code],
+    );
+    if (!(await fitsFirstWindow(client, group.id)))
+      throw new ValidationError({
+        message:
+          "Escolha uma data de encerramento que permita pelo menos um check-in e dois dias de intervalo.",
+      });
+    const membership = await join(client, group.id, actor.user.id, "owner");
+    return { group, membership, invite_code };
+  });
+}
+
+export function getGroup(actor: AuthenticatedActor, groupId: string) {
+  return withCurrentGroup(
+    actor,
+    groupId,
+    "read",
+    async (client, current, group) => {
+      assertCan(current, "read:group", { groupId });
+      const { rows: members } = await client.query<{
+        id: string;
+        name: string | null;
+        role: ActorMembership["role"];
+        status: ActorMembership["status"];
+      }>(
+        `SELECT m.id, u.name, m.role, m.status
+        FROM group_members m JOIN users u ON u.id = m.user_id
+        WHERE m.group_id = $1 AND m.${currentStatuses}
+        ORDER BY m.joined_at, m.id`,
+        [groupId],
+      );
+      return { group, members };
+    },
+  );
+}
+
+export function groupInvite(
+  actor: AuthenticatedActor,
+  groupId: string,
+  rotate: boolean,
+) {
+  return withCurrentGroup(
+    actor,
+    groupId,
+    rotate ? "write" : "read",
+    async (client, current, group) => {
+      assertCan(current, rotate ? "rotate:invite_code" : "read:invite_code", {
+        groupId,
+        groupStatus: group.status,
+      });
+      const result = await client.query<{ invite_code: string }>(
+        rotate
+          ? `UPDATE groups g SET invite_code = $2 WHERE id = $1 AND ${acceptsMembersSQL} RETURNING invite_code`
+          : `SELECT invite_code FROM groups g WHERE id = $1 AND ${acceptsMembersSQL}`,
+        rotate ? [groupId, newInviteCode()] : [groupId],
+      );
+      if (!result.rows[0])
+        throw new ConflictError({
+          message: "O grupo não aceita novos integrantes.",
+        });
+      return result.rows[0];
+    },
+  );
+}
+
+async function findInvite(token: string, client?: QueryExecutor) {
+  if (!/^[\w-]{43}$/.test(token)) throw new NotFoundError();
+  const {
+    rows: [group],
+  } = await database.query<Group>(
+    {
+      text: `SELECT ${groupColumns} FROM groups g WHERE invite_code = $1
+      AND ${acceptsMembersSQL} ${client ? "FOR UPDATE" : ""}`,
+      values: [token],
+    },
+    client,
+  );
+  if (!group)
+    throw new NotFoundError({ message: "Convite inválido ou expirado." });
+  return group;
+}
+
+export async function previewInvite(actor: AuthenticatedActor, token: string) {
+  assertCan(actor, "accept:invite");
+  return { group: await findInvite(token) };
+}
+
+export function acceptInvite(actor: AuthenticatedActor, token: string) {
+  assertCan(actor, "accept:invite");
+  return database.withTransaction(async (client) => {
+    const group = await findInvite(token, client);
+    const {
+      rows: [capacity],
+    } = await client.query<{ full: boolean }>(
+      `SELECT (SELECT count(*) FROM group_members WHERE group_id = g.id AND ${currentStatuses}) >= 8 AS full
+       FROM groups g WHERE g.id = $1 AND ${acceptsMembersSQL}`,
+      [group.id],
+    );
+    // This statement starts after the invite lock has been acquired.
+    if (!capacity)
+      throw new NotFoundError({ message: "Convite inválido ou expirado." });
+    if (capacity.full)
+      throw new ConflictError({ message: "O grupo já tem oito integrantes." });
+    const membership = await join(client, group.id, actor.user.id, "member");
+    return { group, membership };
+  });
+}
+
+export function startGroup(actor: AuthenticatedActor, groupId: string) {
+  return withCurrentGroup(
+    actor,
+    groupId,
+    "write",
+    async (client, current, group) => {
+      assertCan(current, "start:group", { groupId, groupStatus: group.status });
+      const {
+        rows: [ready],
+      } = await client.query<{ enough: boolean }>(
+        `SELECT count(*) >= 2 AS enough
+       FROM group_members m JOIN users u ON u.id = m.user_id
+       WHERE m.group_id = $1 AND m.status = 'active' AND u.name IS NOT NULL
+         AND m.terms_accepted_at IS NOT NULL AND m.letter_sealed_at IS NOT NULL
+         AND EXISTS (SELECT 1 FROM goals g WHERE g.group_member_id = m.id
+                     AND g.is_anchor AND g.status = 'active')`,
+        [groupId],
+      );
+      if (!ready.enough)
+        throw new ConflictError({
+          message:
+            "Pelo menos dois integrantes precisam concluir a preparação.",
+        });
+      const {
+        rows: [started],
+      } = await client.query<Group>(
+        `UPDATE groups SET status = 'active', started_at = statement_timestamp()
+       WHERE id = $1 RETURNING ${groupColumns}`,
+        [groupId],
+      );
+      if (!(await fitsFirstWindow(client, groupId)))
+        throw new ConflictError({
+          message: "Não há tempo para um check-in antes do encerramento.",
+        });
+      return { group: started };
+    },
+  );
+}
+
+export function cancelGroup(actor: AuthenticatedActor, groupId: string) {
+  return withCurrentGroup(
+    actor,
+    groupId,
+    "write",
+    async (client, current, group) => {
+      assertCan(current, "cancel:group", {
+        groupId,
+        groupStatus: group.status,
+      });
+      await client.query(
+        `UPDATE group_members SET status = 'archived', left_at = now()
+                        WHERE group_id = $1 AND ${currentStatuses}`,
+        [groupId],
+      );
+      await client.query(
+        "UPDATE groups SET status = 'canceled' WHERE id = $1",
+        [groupId],
+      );
+      return { ok: true };
+    },
+  );
+}
+
+export function leaveGroup(actor: AuthenticatedActor, groupId: string) {
+  return withCurrentGroup(actor, groupId, "write", async (client, current) => {
+    assertCan(current, "leave:group", { groupId });
+    await client.query(
+      "UPDATE group_members SET status = 'left', left_at = now() WHERE id = $1",
+      [current.membership.id],
+    );
+    if (current.membership.role === "owner") {
+      const promoted = await client.query(
+        `UPDATE group_members SET role = 'owner' WHERE id = (
+           SELECT id FROM group_members WHERE group_id = $1 AND ${currentStatuses}
+           ORDER BY (status = 'active') DESC, joined_at, id LIMIT 1
+         )`,
+        [groupId],
+      );
+      if (!promoted.rowCount) {
+        await client.query(
+          `UPDATE groups SET status = CASE WHEN status = 'draft' THEN 'canceled' ELSE 'completed' END
+                            WHERE id = $1`,
+          [groupId],
+        );
+      } else {
+        await client.query("UPDATE groups SET invite_code = $2 WHERE id = $1", [
+          groupId,
+          newInviteCode(),
+        ]);
+      }
+    }
+    return { ok: true };
+  });
+}

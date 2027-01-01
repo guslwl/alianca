@@ -7,9 +7,13 @@ import {
   ForbiddenError,
   InternalServerError,
   TooManyRequestsError,
+  UnauthorizedError,
   ValidationError,
 } from "@/infra/errors";
-import authorization, { type Actor } from "@/models/authorization";
+import authorization, {
+  type Actor,
+  type AuthenticatedActor,
+} from "@/models/authorization";
 import sessionModel from "@/models/session";
 
 export interface ResolvedRequestSession {
@@ -38,6 +42,39 @@ export function getClientIp(
   }
 }
 
+const maxJsonBytes = 128 * 1024;
+
+async function readJson(request: Request): Promise<unknown> {
+  const tooLarge = () =>
+    new ValidationError({
+      statusCode: 413,
+      message: "O corpo da requisição excede 128 KiB.",
+    });
+  if (Number(request.headers.get("content-length")) > maxJsonBytes)
+    throw tooLarge();
+  const reader = request.body?.getReader();
+  if (!reader) throw new ValidationError();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxJsonBytes) {
+        await reader.cancel();
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+    );
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function parseJsonBody<T>(
   request: Request,
   schema: ZodType<T>,
@@ -52,8 +89,9 @@ export async function parseJsonBody<T>(
 
   let rawBody: unknown;
   try {
-    rawBody = await request.json();
+    rawBody = await readJson(request);
   } catch (error) {
+    if (error instanceof ValidationError) throw error;
     throw new ValidationError({
       message: "O corpo da requisição não é um JSON válido.",
       cause: error,
@@ -88,7 +126,10 @@ export async function resolveRequestSession(
   }
 
   return {
-    actor: authorization.createActor(validSession.user, null),
+    actor: authorization.createActor(
+      validSession.user,
+      validSession.membership,
+    ),
     rawToken,
     renewed: validSession.renewed,
   };
@@ -152,7 +193,34 @@ export function withErrorHandling<TContext = unknown>(
   };
 }
 
+export function withActor<TContext = unknown>(
+  handler: (
+    actor: AuthenticatedActor,
+    request: NextRequest,
+    context: TContext,
+  ) => Promise<NextResponse>,
+) {
+  return withErrorHandling<TContext>(async (request, context) => {
+    const { actor, renewed, rawToken } = await resolveRequestSession(request);
+    if (!actor.user) throw new UnauthorizedError();
+    const response = await handler(
+      { user: actor.user, membership: actor.membership },
+      request,
+      context,
+    ).catch(onErrorHandler);
+    response.headers.set("Cache-Control", "no-store");
+    if (renewed && rawToken) {
+      response.headers.set(
+        "Set-Cookie",
+        sessionModel.buildSetSessionCookie(rawToken),
+      );
+    }
+    return response;
+  });
+}
+
 const controller = {
+  withActor,
   getClientIp,
   parseJsonBody,
   resolveRequestSession,

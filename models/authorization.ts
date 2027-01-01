@@ -28,6 +28,20 @@ export interface Actor {
   membership: ActorMembership | null;
 }
 
+export interface AuthenticatedActor extends Actor {
+  user: ActorUser;
+}
+
+export function membershipOutput(member: ActorMembership) {
+  return {
+    id: member.id,
+    group_id: member.groupId,
+    role: member.role,
+    status: member.status,
+    first_eligible_cycle_number: member.firstEligibleCycleNumber,
+  };
+}
+
 interface GroupResource {
   groupId: string;
 }
@@ -58,7 +72,11 @@ export type AuthorizationRequest =
       resource: GroupResource,
     ]
   | [
-      feature: "start:group" | "rotate:invite_code",
+      feature:
+        | "start:group"
+        | "cancel:group"
+        | "rotate:invite_code"
+        | "read:invite_code",
       resource: GroupResource & { groupStatus: GroupStatus },
     ]
   | [feature: "create:checkin", resource: CycleResource]
@@ -184,7 +202,9 @@ export function can(
     case "complete:onboarding":
       return membership.status === "preparing";
     case "start:group":
+    case "cancel:group":
       return membership.role === "owner" && resource.groupStatus === "draft";
+    case "read:invite_code":
     case "rotate:invite_code":
       return (
         membership.role === "owner" &&

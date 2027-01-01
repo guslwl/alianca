@@ -3,6 +3,7 @@ import { getAuthEnv } from "@/infra/env";
 import { ConflictError } from "@/infra/errors";
 import database, { type QueryExecutor } from "@/infra/database";
 import type { User } from "@/models/user";
+import type { ActorMembership } from "@/models/authorization";
 
 export const SESSION_DURATION_DAYS = 30;
 export const SESSION_RENEWAL_THRESHOLD_DAYS = 15;
@@ -23,6 +24,7 @@ export interface CreatedSession {
 export interface ValidSessionResult {
   session: SessionRecord;
   user: User;
+  membership: ActorMembership | null;
   renewed: boolean;
 }
 
@@ -34,6 +36,7 @@ interface SessionRow {
 }
 
 interface SessionWithUserRow extends SessionRow {
+  membership: ActorMembership | null;
   needs_renewal: boolean;
   user_email: string;
   user_name: string | null;
@@ -216,9 +219,15 @@ export async function findOneValidByToken(
           u.email AS user_email,
           u.name AS user_name,
           u.timezone AS user_timezone,
-          u.created_at AS user_created_at
+          u.created_at AS user_created_at,
+          CASE WHEN m.id IS NOT NULL THEN json_build_object(
+            'id', m.id, 'groupId', m.group_id, 'role', m.role,
+            'status', m.status, 'firstEligibleCycleNumber', m.first_eligible_cycle_number
+          ) END AS membership
         FROM sessions s
         INNER JOIN users u ON u.id = s.user_id
+        LEFT JOIN group_members m ON m.user_id = u.id
+          AND m.status IN ('preparing', 'active')
         WHERE s.token_hash = $1
           AND s.expires_at > statement_timestamp()
         LIMIT 1;
@@ -268,6 +277,7 @@ export async function findOneValidByToken(
 
   return {
     renewed,
+    membership: row.membership,
     session: {
       id: row.id,
       userId: row.user_id,

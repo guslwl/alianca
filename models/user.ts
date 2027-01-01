@@ -1,6 +1,9 @@
 import { z } from "zod";
 import database, { type QueryExecutor } from "@/infra/database";
-import { NotFoundError, ValidationError } from "@/infra/errors";
+import { NotFoundError } from "@/infra/errors";
+import { requiredText } from "@/models/validation";
+
+export const memberName = requiredText(1, 80);
 
 export interface User {
   id: string;
@@ -119,12 +122,7 @@ export async function updateName(
   rawName: string,
   client?: QueryExecutor,
 ): Promise<User> {
-  const name = rawName.trim();
-  if (name.length < 1 || name.length > 80) {
-    throw new ValidationError({
-      message: "O nome deve ter entre 1 e 80 caracteres.",
-    });
-  }
+  const name = memberName.parse(rawName);
 
   const result = await database.query<UserRow>(
     {
