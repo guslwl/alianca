@@ -907,4 +907,248 @@ describe("Cycles, check-ins, mural, reactions, and comments APIs", () => {
     expect(next!.closes_at.toISOString()).toBe("2026-03-23T04:00:00.000Z");
     expect(next!.grace_ends_at.toISOString()).toBe("2026-03-24T04:00:00.000Z");
   });
+
+  it("handles preparing member 403, dual-anchor reopen 409, atomic anchor swap, numeric rollback, archived check-in history, and concurrent comment cap", async () => {
+    const {
+      ana,
+      bia,
+      path,
+      inviteCode,
+      cycle1,
+      anaMemberId,
+      anaAnchorId,
+      anaSecId,
+    } = await createStartedGroup(server.baseUrl, {
+      anaSecondary: sensitiveSecondary,
+    });
+
+    await queryTestDatabase(
+      `UPDATE check_in_cycles
+       SET opens_at = now() - interval '1 hour',
+           closes_at = now() + interval '1 day',
+           grace_ends_at = now() + interval '2 days'
+       WHERE id = $1`,
+      [cycle1.id],
+    );
+
+    // M1: Preparing member always gets 403 on POST/PATCH check-in (never 404/409 oracle)
+    const prep = await loginUser(server.baseUrl, "prep");
+    await req(prep, `invites/${inviteCode}`, "POST");
+    const randomCycleId = "00000000-0000-4000-8000-000000000099";
+    for (const targetCycle of [cycle1.id, randomCycleId]) {
+      for (const method of ["POST", "PATCH"] as const) {
+        expect(
+          (
+            await req(prep, `${path}/cycles/${targetCycle}/check-in`, method, {
+              entries: [{ goal_id: anaAnchorId, status: "breather" }],
+            })
+          ).status,
+        ).toBe(403);
+      }
+    }
+
+    // Submit initial check-in completing Anchor A1 and reporting value 50 on secondary
+    const submitted = await req(
+      ana,
+      `${path}/cycles/${cycle1.id}/check-in`,
+      "POST",
+      {
+        entries: [
+          {
+            goal_id: anaAnchorId,
+            status: "completed",
+            reported_value: 300,
+            past_14_days: "Completei os trezentos quilômetros da meta âncora.",
+          },
+          {
+            goal_id: anaSecId!,
+            status: "on_track",
+            reported_value: 50,
+            past_14_days: "Reduzi cinquenta unidades na meta secundária hoje.",
+            next_14_days: "Reduzir mais vinte unidades nas próximas semanas.",
+          },
+        ],
+      },
+    );
+    expect(submitted.status).toBe(201);
+    const anaCheckInId = (await submitted.json()).check_in.id as string;
+
+    // Numeric rollback on edit: switching secondary to breather reverts current_value to baseline 100
+    expect(
+      (
+        await req(ana, `${path}/cycles/${cycle1.id}/check-in`, "PATCH", {
+          entries: [
+            {
+              goal_id: anaAnchorId,
+              status: "completed",
+              reported_value: 300,
+              past_14_days:
+                "Completei os trezentos quilômetros da meta âncora.",
+            },
+            { goal_id: anaSecId!, status: "breather" },
+          ],
+        })
+      ).status,
+    ).toBe(200);
+    const secAfterBreather = (
+      await (await req(ana, `${path}/goals/${anaSecId}`)).json()
+    ).goal;
+    expect(secAfterBreather.current_value).toBe(100);
+
+    // Create a second anchor A2 while A1 is completed
+    const a2 = (
+      await (
+        await req(ana, `${path}/goals`, "POST", {
+          title: "Nova âncora A2",
+          is_anchor: true,
+          measurement_type: "numeric",
+          direction: "increase",
+          baseline_value: 0,
+          target_value: 100,
+          unit: "horas",
+        })
+      ).json()
+    ).goal;
+
+    // A1 Case 1: Complete both A1 and A2, then attempt to reopen BOTH -> 409 (never 500!)
+    expect(
+      (
+        await req(ana, `${path}/cycles/${cycle1.id}/check-in`, "PATCH", {
+          entries: [
+            {
+              goal_id: anaAnchorId,
+              status: "completed",
+              reported_value: 300,
+              past_14_days:
+                "Completei os trezentos quilômetros da meta âncora.",
+            },
+            { goal_id: anaSecId!, status: "breather" },
+            {
+              goal_id: a2.id,
+              status: "completed",
+              reported_value: 100,
+              past_14_days:
+                "Completei cem horas da segunda meta âncora também.",
+            },
+          ],
+        })
+      ).status,
+    ).toBe(200);
+
+    expect(
+      (
+        await req(ana, `${path}/cycles/${cycle1.id}/check-in`, "PATCH", {
+          entries: [
+            {
+              goal_id: anaAnchorId,
+              status: "on_track",
+              reported_value: 200,
+              past_14_days:
+                "Tentando reabrir a primeira âncora junto da segunda.",
+              next_14_days: "Duas âncoras simultâneas devem retornar 409 aqui.",
+            },
+            { goal_id: anaSecId!, status: "breather" },
+            {
+              goal_id: a2.id,
+              status: "on_track",
+              reported_value: 50,
+              past_14_days:
+                "Tentando reabrir a segunda âncora junto da primeira.",
+              next_14_days: "Duas âncoras simultâneas devem retornar 409 aqui.",
+            },
+          ],
+        })
+      ).status,
+    ).toBe(409);
+
+    // A1 Case 2: Atomic swap — reopen A2 while A1 is completed, then swap (complete A2 & reopen A1) in one PATCH -> 200!
+    expect(
+      (
+        await req(ana, `${path}/cycles/${cycle1.id}/check-in`, "PATCH", {
+          entries: [
+            {
+              goal_id: anaAnchorId,
+              status: "completed",
+              reported_value: 300,
+              past_14_days:
+                "Completei os trezentos quilômetros da meta âncora.",
+            },
+            { goal_id: anaSecId!, status: "breather" },
+            {
+              goal_id: a2.id,
+              status: "on_track",
+              reported_value: 50,
+              past_14_days: "Mantendo apenas a segunda âncora ativa agora.",
+              next_14_days: "Avançar mais dez horas nas próximas duas semanas.",
+            },
+          ],
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await req(ana, `${path}/cycles/${cycle1.id}/check-in`, "PATCH", {
+          entries: [
+            {
+              goal_id: anaAnchorId,
+              status: "on_track",
+              reported_value: 250,
+              past_14_days: "Reabrindo A1 enquanto concluo A2 na mesma edição.",
+              next_14_days: "Completar os cinquenta quilômetros finais logo.",
+            },
+            { goal_id: anaSecId!, status: "breather" },
+            {
+              goal_id: a2.id,
+              status: "completed",
+              reported_value: 100,
+              past_14_days:
+                "Concluindo A2 atomicamente ao reabrir a âncora A1.",
+            },
+          ],
+        })
+      ).status,
+    ).toBe(200);
+
+    // A2: Concurrent comments racing for the 200th comment slot serialize cleanly ([201, 409])
+    await queryTestDatabase(
+      `INSERT INTO check_in_comments (check_in_id, group_member_id, body)
+       SELECT $1, $2, 'Comentário ' || n FROM generate_series(1, 199) AS n`,
+      [anaCheckInId, anaMemberId],
+    );
+    const commentRace = await Promise.all([
+      req(ana, `${path}/check-ins/${anaCheckInId}/comments`, "POST", {
+        body: "Comentário 200 A",
+      }),
+      req(ana, `${path}/check-ins/${anaCheckInId}/comments`, "POST", {
+        body: "Comentário 200 B",
+      }),
+    ]);
+    expect(commentRace.map((r) => r.status).sort()).toEqual([201, 409]);
+
+    // M5: Close cycle #1, archive secondary goal, and verify GET /check-in still returns its entry in check_in.entries
+    await queryTestDatabase(
+      `UPDATE check_in_cycles
+       SET opens_at = now() - interval '4 days',
+           closes_at = now() - interval '2 days',
+           grace_ends_at = now() - interval '1 minute'
+       WHERE id = $1`,
+      [cycle1.id],
+    );
+    expect(
+      (
+        await req(ana, `${path}/goals/${anaSecId}`, "PATCH", {
+          status: "archived",
+        })
+      ).status,
+    ).toBe(200);
+    const closedForm = await (
+      await req(ana, `${path}/cycles/${cycle1.id}/check-in`)
+    ).json();
+    expect(
+      closedForm.check_in.entries.some(
+        (e: { goal_id: string }) => e.goal_id === anaSecId,
+      ),
+    ).toBe(true);
+    expect(bia).toBeTruthy();
+  }, 25000);
 });

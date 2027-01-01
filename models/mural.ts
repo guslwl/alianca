@@ -26,7 +26,7 @@ export const createCommentSchema = z.strictObject({
   check_in_entry_id: z.uuid().optional(),
 });
 
-export type ReactionKind = z.infer<typeof reactionKindSchema>;
+type ReactionKind = z.infer<typeof reactionKindSchema>;
 
 export function getCycleMural(
   actor: AuthenticatedActor,
@@ -36,35 +36,6 @@ export function getCycleMural(
   return withCurrentGroup(actor, groupId, "read", async (client, current) => {
     assertCan(current, "read:mural", { groupId });
     const { cycle, phase } = await getCycleForGroup(client, groupId, cycleId);
-
-    const { rows: checkInRows } = await client.query<{
-      id: string;
-      group_member_id: string;
-      member_name: string | null;
-      submitted_at: Date;
-      submitted_in_grace: boolean;
-      edited_at: Date | null;
-    }>(
-      `SELECT
-         ci.id,
-         ci.group_member_id,
-         u.name AS member_name,
-         ci.submitted_at,
-         ci.submitted_in_grace,
-         ci.edited_at
-       FROM check_ins ci
-       JOIN group_members m ON m.id = ci.group_member_id
-       JOIN users u ON u.id = m.user_id
-       WHERE ci.cycle_id = $1
-       ORDER BY ci.submitted_at DESC, ci.id ASC`,
-      [cycle.id],
-    );
-
-    const viewerCheckIn = checkInRows.find(
-      (ci) => ci.group_member_id === current.membership.id,
-    );
-    const viewerSubmitted = Boolean(viewerCheckIn);
-    const muralUnlocked = phase === "closed" || viewerSubmitted;
 
     const { rows: presenceRows } = await client.query<{
       member_id: string;
@@ -95,6 +66,28 @@ export function getCycleMural(
        ORDER BY m.joined_at ASC, m.id ASC`,
       [groupId, cycle.id, cycle.cycle_number],
     );
+
+    const checkInRows = presenceRows
+      .filter(
+        (
+          p,
+        ): p is typeof p & {
+          check_in_id: string;
+          submitted_at: Date;
+          submitted_in_grace: boolean;
+        } => p.check_in_id !== null && p.submitted_at !== null,
+      )
+      .sort(
+        (a, b) =>
+          b.submitted_at.getTime() - a.submitted_at.getTime() ||
+          a.check_in_id.localeCompare(b.check_in_id),
+      );
+
+    const viewerCheckIn = checkInRows.find(
+      (ci) => ci.member_id === current.membership.id,
+    );
+    const viewerSubmitted = Boolean(viewerCheckIn);
+    const muralUnlocked = phase === "closed" || viewerSubmitted;
 
     // SQL-level BeReal enforcement: non-help peer entries never leave Postgres while veiled.
     const { rows: visibleEntryRows } = await client.query<{
@@ -269,7 +262,7 @@ export function getCycleMural(
         member_id: current.membership.id,
         submitted: viewerSubmitted,
         ...caps,
-        check_in_id: viewerCheckIn?.id ?? null,
+        check_in_id: viewerCheckIn?.check_in_id ?? null,
       },
       presence: presenceRows.map((p) => ({
         member_id: p.member_id,
@@ -282,20 +275,20 @@ export function getCycleMural(
       check_ins: checkInRows.map((ci) => {
         const unlockedForCard = can(current, "read:peer_checkin", {
           groupId,
-          ownerMemberId: ci.group_member_id,
+          ownerMemberId: ci.member_id,
           cyclePhase: phase,
           viewerSubmittedCheckIn: viewerSubmitted,
         });
 
         return {
-          id: ci.id,
-          member_id: ci.group_member_id,
-          member_name: ci.member_name,
+          id: ci.check_in_id,
+          member_id: ci.member_id,
+          member_name: ci.name,
           submitted_at: ci.submitted_at,
           submitted_in_grace: ci.submitted_in_grace,
           edited_at: ci.edited_at,
           veiled: !unlockedForCard,
-          entries: (entriesByCheckIn.get(ci.id) ?? []).map((e) => ({
+          entries: (entriesByCheckIn.get(ci.check_in_id) ?? []).map((e) => ({
             id: e.id,
             goal_id: e.goal_id,
             goal_title: e.goal_title,
@@ -314,14 +307,16 @@ export function getCycleMural(
               ({ id, title }) => ({ id, title }),
             ),
           })),
-          reactions: (reactionsByCheckIn.get(ci.id) ?? []).map((r) => ({
-            id: r.id,
-            member_id: r.group_member_id,
-            member_name: r.member_name,
-            kind: r.kind,
-            created_at: r.created_at,
-          })),
-          comments: (commentsByCheckIn.get(ci.id) ?? []).map((cm) => ({
+          reactions: (reactionsByCheckIn.get(ci.check_in_id) ?? []).map(
+            (r) => ({
+              id: r.id,
+              member_id: r.group_member_id,
+              member_name: r.member_name,
+              kind: r.kind,
+              created_at: r.created_at,
+            }),
+          ),
+          comments: (commentsByCheckIn.get(ci.check_in_id) ?? []).map((cm) => ({
             id: cm.id,
             check_in_entry_id: cm.check_in_entry_id,
             member_id: cm.group_member_id,
@@ -335,11 +330,15 @@ export function getCycleMural(
   });
 }
 
+// Acquires a row lock on check_ins (ordered strictly after groups -> group_members)
+// and reads clock_timestamp() after lock acquisition to serialize with editCheckIn
+// and concurrent comment cap checks without deadlock risk.
 async function loadCheckInAccessContext(
   client: QueryExecutor,
   groupId: string,
   checkInId: string,
   viewerMemberId: string,
+  lock: "FOR SHARE OF ci" | "FOR UPDATE OF ci",
 ) {
   const {
     rows: [row],
@@ -359,7 +358,7 @@ async function loadCheckInAccessContext(
        c.opens_at,
        c.closes_at,
        c.grace_ends_at,
-       statement_timestamp() AS now,
+       clock_timestamp() AS now,
        EXISTS (
          SELECT 1 FROM check_ins v
          WHERE v.cycle_id = c.id AND v.group_member_id = $3
@@ -370,7 +369,8 @@ async function loadCheckInAccessContext(
        ) AS has_help_entry
      FROM check_ins ci
      JOIN check_in_cycles c ON c.id = ci.cycle_id
-     WHERE ci.id = $1 AND c.group_id = $2`,
+     WHERE ci.id = $1 AND c.group_id = $2
+     ${lock}`,
     [checkInId, groupId, viewerMemberId],
   );
 
@@ -409,6 +409,7 @@ export function addReaction(
         groupId,
         checkInId,
         current.membership.id,
+        "FOR SHARE OF ci",
       );
       if (ctx.now.getTime() >= group.ends_at.getTime()) {
         throw new ConflictError({ message: "O grupo já foi encerrado." });
@@ -527,6 +528,7 @@ export function addComment(
         groupId,
         checkInId,
         current.membership.id,
+        "FOR UPDATE OF ci",
       );
       if (ctx.now.getTime() >= group.ends_at.getTime()) {
         throw new ConflictError({ message: "O grupo já foi encerrado." });

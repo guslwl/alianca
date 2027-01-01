@@ -116,7 +116,7 @@ export const updateGoalSchema = z
     "Informe ao menos um campo para atualizar.",
   );
 
-export interface MilestoneOutput {
+interface MilestoneOutput {
   id: string;
   title: string;
   position: number;
@@ -434,7 +434,11 @@ export function listGroupGoals(
          AND ($3::uuid IS NULL OR m.id = $3)
        ORDER BY m.joined_at ASC, m.id ASC,
                 g.is_anchor DESC,
-                CASE g.status WHEN 'active' THEN 0 WHEN 'completed' THEN 1 ELSE 2 END,
+                CASE
+                  WHEN g.group_member_id = $2 OR NOT $4::boolean
+                    THEN CASE g.status WHEN 'active' THEN 0 WHEN 'completed' THEN 1 ELSE 2 END
+                  ELSE 0
+                END,
                 g.created_at ASC, g.id ASC`,
       [groupId, current.membership.id, memberId ?? null, veiledForPeers],
     );
@@ -488,10 +492,7 @@ export function createGoal(
         throw new ForbiddenError();
       }
       assertCan(current, "create:goal", { groupId });
-      if (
-        (group.status !== "draft" && group.status !== "active") ||
-        Date.now() >= group.ends_at.getTime()
-      ) {
+      if (group.status !== "draft" && group.status !== "active") {
         throw new ConflictError({ message: "O grupo não está mais ativo." });
       }
 

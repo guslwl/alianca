@@ -1,8 +1,13 @@
 import { z } from "zod";
-import type { QueryExecutor } from "@/infra/database";
+import database, { type QueryExecutor } from "@/infra/database";
 import { sendHelpRequestEmail } from "@/infra/email";
 import { getAuthEnv } from "@/infra/env";
-import { ConflictError, NotFoundError, ValidationError } from "@/infra/errors";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "@/infra/errors";
 import {
   assertCan,
   can,
@@ -59,7 +64,7 @@ const checkInEntrySchema = z.discriminatedUnion("status", [
 
 export const submitCheckInSchema = z
   .strictObject({
-    entries: z.array(checkInEntrySchema).min(1).max(10),
+    entries: z.array(checkInEntrySchema).min(1).max(50),
   })
   .refine(
     (payload) =>
@@ -123,6 +128,11 @@ interface HelpDispatchJob {
   entryIds: string[];
   recipientEmails: string[];
 }
+
+const checkInColumns =
+  "id, cycle_id, group_member_id, submitted_at, submitted_in_grace, edited_at";
+const goalStateColumns = `id, is_anchor, status, title, measurement_type, direction,
+  baseline_value, target_value, current_value, unit, deadline_at, passes_remaining`;
 
 export function groupBy<T>(
   items: T[],
@@ -207,6 +217,138 @@ function validateEntryForGoal(entry: CheckInEntryInput, goal: GoalStateRow) {
   }
 }
 
+function computeNextGoalStatus(
+  entry: CheckInEntryInput,
+  goal: GoalStateRow,
+  prev?: CheckInEntryRow,
+): GoalStateRow["status"] {
+  if (entry.status === "completed") return "completed";
+  if (prev?.status === "completed") return "active";
+  return goal.status;
+}
+
+function validateEntriesForSave(
+  entries: CheckInEntryInput[],
+  eligibleGoals: GoalStateRow[],
+  goalsById: Map<string, GoalStateRow>,
+  prevByGoal: Map<string, CheckInEntryRow>,
+  mode: "create" | "edit",
+) {
+  if (
+    entries.length !== eligibleGoals.length ||
+    entries.some((entry) => !goalsById.has(entry.goal_id))
+  ) {
+    throw new ValidationError({
+      message:
+        mode === "create"
+          ? "Envie uma entrada para cada meta ativa."
+          : "Envie uma entrada para cada meta ativa ou já incluída neste check-in.",
+    });
+  }
+
+  let resultingActiveCount = 0;
+  let resultingActiveAnchors = 0;
+
+  for (const entry of entries) {
+    const goal = goalsById.get(entry.goal_id)!;
+    const prev = prevByGoal.get(entry.goal_id);
+    validateEntryForGoal(entry, goal);
+
+    if (prev?.status !== "breather" && entry.status === "breather") {
+      if (goal.passes_remaining <= 0) {
+        throw new ConflictError({
+          message: `Você já usou todos os passes de respiro da meta "${goal.title}".`,
+        });
+      }
+    }
+
+    const nextStatus = computeNextGoalStatus(entry, goal, prev);
+    if (nextStatus === "active") {
+      resultingActiveCount += 1;
+      if (goal.is_anchor) {
+        resultingActiveAnchors += 1;
+      }
+    }
+  }
+
+  if (resultingActiveAnchors > 1) {
+    throw new ConflictError({
+      message:
+        "Não é possível manter mais de uma meta âncora ativa simultaneamente.",
+    });
+  }
+  if (resultingActiveCount > 5) {
+    throw new ConflictError({
+      message: "Você já atingiu o limite de cinco metas ativas.",
+    });
+  }
+}
+
+function planMilestoneDiff(
+  entries: CheckInEntryInput[],
+  goalsById: Map<string, GoalStateRow>,
+  milestonesByGoal: Map<string, MilestoneRow[]>,
+  cycleId: string,
+  mode: "create" | "edit",
+) {
+  const toUncheck: string[] = [];
+  const toCheck: string[] = [];
+
+  for (const entry of entries) {
+    const goal = goalsById.get(entry.goal_id)!;
+    if (goal.measurement_type !== "milestones") continue;
+    const goalMilestones = milestonesByGoal.get(goal.id) ?? [];
+    const byId = new Map(goalMilestones.map((m) => [m.id, m]));
+
+    if (entry.status === "breather") {
+      if (mode === "edit") {
+        for (const m of goalMilestones) {
+          if (m.completed_in_cycle_id === cycleId) toUncheck.push(m.id);
+        }
+      }
+      continue;
+    }
+
+    // In edit mode, omitting completed_milestone_ids preserves milestones checked in this cycle.
+    if (mode === "edit" && entry.completed_milestone_ids === undefined) {
+      continue;
+    }
+
+    const desiredIds = entry.completed_milestone_ids ?? [];
+    for (const id of desiredIds) {
+      const milestone = byId.get(id);
+      if (!milestone) {
+        throw new ValidationError({
+          message: "Marco informado não pertence a esta meta.",
+        });
+      }
+      if (
+        milestone.completed_at !== null &&
+        milestone.completed_in_cycle_id !== cycleId
+      ) {
+        throw new ConflictError({
+          message:
+            "Um marco concluído em ciclo anterior não pode ser reenviado.",
+        });
+      }
+    }
+
+    const desiredSet = new Set(desiredIds);
+    if (mode === "edit") {
+      for (const m of goalMilestones) {
+        if (m.completed_in_cycle_id === cycleId && !desiredSet.has(m.id)) {
+          toUncheck.push(m.id);
+        }
+      }
+    }
+    for (const id of desiredIds) {
+      if (byId.get(id)?.completed_at === null) toCheck.push(id);
+    }
+  }
+
+  return { toUncheck, toCheck };
+}
+
 async function dispatchHelpEmails(job: HelpDispatchJob | null) {
   if (!job || job.recipientEmails.length === 0 || job.entryIds.length === 0) {
     return;
@@ -228,13 +370,29 @@ async function dispatchHelpEmails(job: HelpDispatchJob | null) {
     ),
   );
 
+  let succeeded = 0;
   for (const outcome of results) {
-    if (outcome.status === "rejected") {
+    if (outcome.status === "fulfilled") {
+      succeeded += 1;
+    } else {
       console.error(
         "Help request email delivery failed",
         outcome.reason instanceof Error ? outcome.reason.name : "UnknownError",
       );
     }
+  }
+
+  // If every delivery failed (e.g. transient provider outage), release the flag
+  // so a subsequent edit or retry can notify the group.
+  if (succeeded === 0) {
+    await database
+      .query({
+        text: `UPDATE check_in_entries
+               SET help_notified_at = NULL
+               WHERE id = ANY($1::uuid[])`,
+        values: [job.entryIds],
+      })
+      .catch(() => {});
   }
 }
 
@@ -254,46 +412,6 @@ async function collectPeerEmails(
   return rows.map((row) => row.email);
 }
 
-function serializeOwnCheckIn(
-  checkIn: CheckInRow,
-  entries: Array<{
-    id: string;
-    goal_id: string;
-    status: CheckInEntryStatus;
-    reported_value: number | null;
-    past_14_days: string | null;
-    next_14_days: string | null;
-    requested_help: boolean;
-  }>,
-  goalsById: Map<string, GoalStateRow>,
-  completedMilestonesByGoal: Map<string, Array<{ id: string; title: string }>>,
-) {
-  return {
-    id: checkIn.id,
-    cycle_id: checkIn.cycle_id,
-    group_member_id: checkIn.group_member_id,
-    submitted_at: checkIn.submitted_at,
-    submitted_in_grace: checkIn.submitted_in_grace,
-    edited_at: checkIn.edited_at,
-    entries: entries.map((entry) => {
-      const goal = goalsById.get(entry.goal_id)!;
-      return {
-        id: entry.id,
-        goal_id: entry.goal_id,
-        goal_title: goal.title,
-        is_anchor: goal.is_anchor,
-        status: entry.status,
-        reported_value: entry.reported_value,
-        past_14_days: entry.past_14_days,
-        next_14_days: entry.next_14_days,
-        requested_help: entry.requested_help,
-        completed_milestones:
-          completedMilestonesByGoal.get(entry.goal_id) ?? [],
-      };
-    }),
-  };
-}
-
 export function getCheckInForm(
   actor: AuthenticatedActor,
   groupId: string,
@@ -306,17 +424,14 @@ export function getCheckInForm(
     const {
       rows: [existing],
     } = await client.query<CheckInRow>(
-      `SELECT id, cycle_id, group_member_id, submitted_at, submitted_in_grace, edited_at
+      `SELECT ${checkInColumns}
        FROM check_ins
        WHERE cycle_id = $1 AND group_member_id = $2`,
       [cycle.id, current.membership.id],
     );
 
     const { rows: goals } = await client.query<GoalStateRow>(
-      `SELECT
-         g.id, g.is_anchor, g.status, g.title, g.measurement_type,
-         g.direction, g.baseline_value, g.target_value, g.current_value,
-         g.unit, g.deadline_at, g.passes_remaining
+      `SELECT ${goalStateColumns}
        FROM goals g
        WHERE g.group_member_id = $1
          AND (
@@ -331,24 +446,28 @@ export function getCheckInForm(
     );
 
     const goalIds = goals.map((g) => g.id);
-    const milestonesByGoal = new Map<string, MilestoneRow[]>();
     const previousCommitmentByGoal = new Map<
       string,
       { text: string; cycle_number: number; submitted_at: Date }
     >();
 
-    if (goalIds.length > 0) {
-      const { rows: milestones } = await client.query<MilestoneRow>(
-        `SELECT id, goal_id, title, position, completed_at, completed_in_cycle_id
-         FROM goal_milestones
-         WHERE goal_id = ANY($1::uuid[])
-         ORDER BY position ASC, id ASC`,
-        [goalIds],
-      );
-      for (const [goalId, list] of groupBy(milestones, (m) => m.goal_id)) {
-        milestonesByGoal.set(goalId, list);
-      }
+    const milestonesByGoal =
+      goalIds.length > 0
+        ? groupBy(
+            (
+              await client.query<MilestoneRow>(
+                `SELECT id, goal_id, title, position, completed_at, completed_in_cycle_id
+                 FROM goal_milestones
+                 WHERE goal_id = ANY($1::uuid[])
+                 ORDER BY position ASC, id ASC`,
+                [goalIds],
+              )
+            ).rows,
+            (m) => m.goal_id,
+          )
+        : new Map<string, MilestoneRow[]>();
 
+    if (goalIds.length > 0) {
       const { rows: commitments } = await client.query<{
         goal_id: string;
         next_14_days: string;
@@ -378,42 +497,61 @@ export function getCheckInForm(
 
     let checkIn = null;
     if (existing) {
-      const { rows: existingEntries } = await client.query<CheckInEntryRow>(
-        `SELECT e.id, e.check_in_id, e.goal_id, e.status, e.reported_value,
-                e.past_14_days, e.next_14_days, e.requested_help, e.help_notified_at
+      const { rows: existingEntries } = await client.query<
+        CheckInEntryRow & { goal_title: string; is_anchor: boolean }
+      >(
+        `SELECT e.id, e.check_in_id, e.goal_id, g.title AS goal_title, g.is_anchor,
+                e.status, e.reported_value, e.past_14_days, e.next_14_days,
+                e.requested_help, e.help_notified_at
          FROM check_in_entries e
          JOIN goals g ON g.id = e.goal_id
          WHERE e.check_in_id = $1
          ORDER BY g.is_anchor DESC, g.created_at ASC, e.id ASC`,
         [existing.id],
       );
-      const goalsById = new Map(goals.map((g) => [g.id, g]));
-      const completedInCycle = new Map<
-        string,
-        Array<{ id: string; title: string }>
-      >();
-      for (const [goalId, list] of milestonesByGoal) {
-        const done = list
-          .filter((m) => m.completed_in_cycle_id === cycle.id)
-          .map((m) => ({ id: m.id, title: m.title }));
-        if (done.length > 0) completedInCycle.set(goalId, done);
-      }
-      checkIn = serializeOwnCheckIn(
-        existing,
-        existingEntries
-          .filter((e) => goalsById.has(e.goal_id))
-          .map((e) => ({
-            id: e.id,
-            goal_id: e.goal_id,
-            status: e.status,
-            reported_value: toNumber(e.reported_value),
-            past_14_days: e.past_14_days,
-            next_14_days: e.next_14_days,
-            requested_help: e.requested_help,
-          })),
-        goalsById,
-        completedInCycle,
-      );
+
+      // Include completed milestones for all entries (including goals archived after close).
+      const entryGoalIds = existingEntries.map((e) => e.goal_id);
+      const completedInCycle =
+        entryGoalIds.length > 0
+          ? groupBy(
+              (
+                await client.query<{
+                  id: string;
+                  goal_id: string;
+                  title: string;
+                }>(
+                  `SELECT id, goal_id, title
+                   FROM goal_milestones
+                   WHERE completed_in_cycle_id = $1 AND goal_id = ANY($2::uuid[])
+                   ORDER BY position ASC, id ASC`,
+                  [cycle.id, entryGoalIds],
+                )
+              ).rows,
+              (m) => m.goal_id,
+            )
+          : new Map<
+              string,
+              Array<{ id: string; goal_id: string; title: string }>
+            >();
+
+      checkIn = {
+        ...existing,
+        entries: existingEntries.map((e) => ({
+          id: e.id,
+          goal_id: e.goal_id,
+          goal_title: e.goal_title,
+          is_anchor: e.is_anchor,
+          status: e.status,
+          reported_value: toNumber(e.reported_value),
+          past_14_days: e.past_14_days,
+          next_14_days: e.next_14_days,
+          requested_help: e.requested_help,
+          completed_milestones: (completedInCycle.get(e.goal_id) ?? []).map(
+            ({ id, title }) => ({ id, title }),
+          ),
+        })),
+      };
     }
 
     const {
@@ -477,6 +615,9 @@ async function saveCheckIn(
     groupId,
     "member-write",
     async (client, current, group) => {
+      if (current.membership.status !== "active") {
+        throw new ForbiddenError();
+      }
       if (group.status !== "active") {
         throw new ConflictError({ message: "O grupo não está ativo." });
       }
@@ -488,44 +629,43 @@ async function saveCheckIn(
         { forShare: true },
       );
 
-      if (cycle.closed_processed_at !== null) {
-        throw new ConflictError({
-          message: "Esta quinzena já foi encerrada.",
-        });
-      }
-
-      const {
-        rows: [existingCheckIn],
-      } = await client.query<CheckInRow>(
-        `SELECT id, cycle_id, group_member_id, submitted_at, submitted_in_grace, edited_at
-         FROM check_ins
-         WHERE cycle_id = $1 AND group_member_id = $2
-         FOR UPDATE`,
-        [cycle.id, current.membership.id],
-      );
-
       if (mode === "create") {
         assertCan(current, "create:checkin", {
           groupId,
           cycleNumber: cycle.cycle_number,
           cyclePhase: phase,
         });
-        if (existingCheckIn) {
-          throw new ConflictError({
-            message: "Você já enviou o check-in desta quinzena.",
-          });
-        }
       } else {
-        if (!existingCheckIn) {
-          throw new NotFoundError({
-            message: "Envie seu check-in antes de editar.",
-          });
-        }
         assertCan(current, "edit:checkin", {
           groupId,
           cycleNumber: cycle.cycle_number,
           cyclePhase: phase,
-          ownerMemberId: existingCheckIn.group_member_id,
+          ownerMemberId: current.membership.id,
+        });
+      }
+
+      if (cycle.closed_processed_at !== null) {
+        throw new ConflictError({ message: "Esta quinzena já foi encerrada." });
+      }
+
+      const {
+        rows: [existingCheckIn],
+      } = await client.query<CheckInRow>(
+        `SELECT ${checkInColumns}
+         FROM check_ins
+         WHERE cycle_id = $1 AND group_member_id = $2
+         FOR UPDATE`,
+        [cycle.id, current.membership.id],
+      );
+
+      if (mode === "create" && existingCheckIn) {
+        throw new ConflictError({
+          message: "Você já enviou o check-in desta quinzena.",
+        });
+      }
+      if (mode === "edit" && !existingCheckIn) {
+        throw new NotFoundError({
+          message: "Envie seu check-in antes de editar.",
         });
       }
 
@@ -546,16 +686,12 @@ async function saveCheckIn(
 
       const { rows: eligibleGoals } = await client.query<GoalStateRow>(
         mode === "create"
-          ? `SELECT id, is_anchor, status, title, measurement_type, direction,
-                    baseline_value, target_value, current_value, unit,
-                    deadline_at, passes_remaining
+          ? `SELECT ${goalStateColumns}
              FROM goals
              WHERE group_member_id = $1 AND status = 'active'
              ORDER BY is_anchor DESC, created_at ASC, id ASC
              FOR UPDATE`
-          : `SELECT id, is_anchor, status, title, measurement_type, direction,
-                    baseline_value, target_value, current_value, unit,
-                    deadline_at, passes_remaining
+          : `SELECT ${goalStateColumns}
              FROM goals
              WHERE group_member_id = $1
                AND (status = 'active' OR (status = 'completed' AND id = ANY($2::uuid[])))
@@ -573,71 +709,14 @@ async function saveCheckIn(
       }
 
       const goalsById = new Map(eligibleGoals.map((g) => [g.id, g]));
-      if (
-        input.entries.length !== eligibleGoals.length ||
-        input.entries.some((entry) => !goalsById.has(entry.goal_id))
-      ) {
-        throw new ValidationError({
-          message:
-            mode === "create"
-              ? "Envie uma entrada para cada meta ativa."
-              : "Envie uma entrada para cada meta ativa ou já incluída neste check-in.",
-        });
-      }
-
-      // Pre-validate all entries, active-goal cap, anchor uniqueness, and passes before mutating.
-      let activeDelta = 0;
-      const currentActiveCount = eligibleGoals.filter(
-        (g) => g.status === "active",
-      ).length;
-      const activeAnchorIds = new Set(
-        eligibleGoals
-          .filter((g) => g.is_anchor && g.status === "active")
-          .map((g) => g.id),
+      validateEntriesForSave(
+        input.entries,
+        eligibleGoals,
+        goalsById,
+        prevByGoal,
+        mode,
       );
 
-      for (const entry of input.entries) {
-        const goal = goalsById.get(entry.goal_id)!;
-        const prev = prevByGoal.get(entry.goal_id);
-        validateEntryForGoal(entry, goal);
-
-        if (prev?.status !== "breather" && entry.status === "breather") {
-          if (goal.passes_remaining <= 0) {
-            throw new ConflictError({
-              message: `Você já usou todos os passes de respiro da meta "${goal.title}".`,
-            });
-          }
-        }
-
-        if (prev?.status === "completed" && entry.status !== "completed") {
-          activeDelta += 1;
-          if (goal.is_anchor) {
-            const hasOtherAnchor = Array.from(activeAnchorIds).some(
-              (id) => id !== goal.id,
-            );
-            if (hasOtherAnchor) {
-              throw new ConflictError({
-                message:
-                  "Não é possível reabrir esta meta âncora porque outra meta âncora já está ativa.",
-              });
-            }
-          }
-        } else if (
-          prev?.status !== "completed" &&
-          entry.status === "completed" &&
-          goal.status === "active"
-        ) {
-          activeDelta -= 1;
-        }
-      }
-
-      if (currentActiveCount + activeDelta > 5) {
-        throw new ConflictError({
-          message: "Você já atingiu o limite de cinco metas ativas.",
-        });
-      }
-
-      // Batch-load and validate milestones for all milestone goals before writing.
       const milestoneGoalIds = eligibleGoals
         .filter((g) => g.measurement_type === "milestones")
         .map((g) => g.id);
@@ -654,86 +733,27 @@ async function saveCheckIn(
               )
             ).rows
           : [];
-      const milestonesByGoal = groupBy(allMilestones, (m) => m.goal_id);
-      const milestonesToUncheck: string[] = [];
-      const milestonesToCheck: string[] = [];
+      const { toUncheck, toCheck } = planMilestoneDiff(
+        input.entries,
+        goalsById,
+        groupBy(allMilestones, (m) => m.goal_id),
+        cycle.id,
+        mode,
+      );
 
-      for (const entry of input.entries) {
-        const goal = goalsById.get(entry.goal_id)!;
-        if (goal.measurement_type !== "milestones") continue;
-        const goalMilestones = milestonesByGoal.get(goal.id) ?? [];
-        const byId = new Map(goalMilestones.map((m) => [m.id, m]));
-
-        if (entry.status === "breather") {
-          if (mode === "edit") {
-            for (const m of goalMilestones) {
-              if (m.completed_in_cycle_id === cycle.id) {
-                milestonesToUncheck.push(m.id);
-              }
-            }
-          }
-          continue;
-        }
-
-        // In edit mode, omitting completed_milestone_ids preserves milestones checked in this cycle.
-        if (mode === "edit" && entry.completed_milestone_ids === undefined) {
-          continue;
-        }
-
-        const desiredIds = entry.completed_milestone_ids ?? [];
-        for (const id of desiredIds) {
-          const milestone = byId.get(id);
-          if (!milestone) {
-            throw new ValidationError({
-              message: "Marco informado não pertence a esta meta.",
-            });
-          }
-          if (
-            milestone.completed_at !== null &&
-            milestone.completed_in_cycle_id !== cycle.id
-          ) {
-            throw new ConflictError({
-              message:
-                "Um marco concluído em ciclo anterior não pode ser reenviado.",
-            });
-          }
-        }
-
-        const desiredSet = new Set(desiredIds);
-        if (mode === "edit") {
-          for (const m of goalMilestones) {
-            if (m.completed_in_cycle_id === cycle.id && !desiredSet.has(m.id)) {
-              milestonesToUncheck.push(m.id);
-            }
-          }
-        }
-        for (const id of desiredIds) {
-          if (byId.get(id)?.completed_at === null) {
-            milestonesToCheck.push(id);
-          }
-        }
-      }
-
-      // Persist check-in header using post-lock timestamp for consistency with phase & submitted_in_grace.
-      let checkIn: CheckInRow;
-      if (mode === "create") {
-        const inserted = await client.query<CheckInRow>(
-          `INSERT INTO check_ins (cycle_id, group_member_id, submitted_at, submitted_in_grace)
-           VALUES ($1, $2, $3, $4)
-           RETURNING id, cycle_id, group_member_id, submitted_at, submitted_in_grace, edited_at`,
-          [cycle.id, current.membership.id, now, phase === "grace"],
-        );
-        checkIn = inserted.rows[0];
-      } else {
-        const updated = await client.query<CheckInRow>(
-          `UPDATE check_ins
-           SET edited_at = $2
-           WHERE id = $1
-           RETURNING id, cycle_id, group_member_id, submitted_at, submitted_in_grace, edited_at`,
-          [existingCheckIn!.id, now],
-        );
-        checkIn = updated.rows[0];
-      }
+      const checkIn = (
+        mode === "create"
+          ? await client.query<CheckInRow>(
+              `INSERT INTO check_ins (cycle_id, group_member_id, submitted_at, submitted_in_grace)
+               VALUES ($1, $2, $3, $4)
+               RETURNING ${checkInColumns}`,
+              [cycle.id, current.membership.id, now, phase === "grace"],
+            )
+          : await client.query<CheckInRow>(
+              `UPDATE check_ins SET edited_at = $2 WHERE id = $1 RETURNING ${checkInColumns}`,
+              [existingCheckIn!.id, now],
+            )
+      ).rows[0];
 
       const newHelpEntryIds: string[] = [];
       const savedEntriesByGoal = new Map<
@@ -748,6 +768,12 @@ async function saveCheckIn(
           requested_help: boolean;
         }
       >();
+      const pendingGoalUpdates: Array<{
+        goal: GoalStateRow;
+        passDelta: number;
+        nextGoalStatus: GoalStateRow["status"];
+        needsNumericUpdate: boolean;
+      }> = [];
 
       for (const entry of input.entries) {
         const goal = goalsById.get(entry.goal_id)!;
@@ -778,32 +804,29 @@ async function saveCheckIn(
           );
           entryId = prev.id;
         } else {
-          const {
-            rows: [insertedEntry],
-          } = await client.query<{ id: string }>(
-            `INSERT INTO check_in_entries (
-               check_in_id, goal_id, status, reported_value,
-               past_14_days, next_14_days, requested_help, help_notified_at
-             )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             RETURNING id`,
-            [
-              checkIn.id,
-              goal.id,
-              entry.status,
-              reportedValue,
-              past14,
-              next14,
-              requestedHelp,
-              nextHelpNotifiedAt,
-            ],
-          );
-          entryId = insertedEntry.id;
+          entryId = (
+            await client.query<{ id: string }>(
+              `INSERT INTO check_in_entries (
+                 check_in_id, goal_id, status, reported_value,
+                 past_14_days, next_14_days, requested_help, help_notified_at
+               )
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               RETURNING id`,
+              [
+                checkIn.id,
+                goal.id,
+                entry.status,
+                reportedValue,
+                past14,
+                next14,
+                requestedHelp,
+                nextHelpNotifiedAt,
+              ],
+            )
+          ).rows[0].id;
         }
 
-        if (shouldNotifyHelp) {
-          newHelpEntryIds.push(entryId);
-        }
+        if (shouldNotifyHelp) newHelpEntryIds.push(entryId);
 
         const passDelta =
           prev?.status === "breather" && entry.status !== "breather"
@@ -811,12 +834,7 @@ async function saveCheckIn(
             : prev?.status !== "breather" && entry.status === "breather"
               ? -1
               : 0;
-        const nextGoalStatus =
-          entry.status === "completed"
-            ? "completed"
-            : prev?.status === "completed"
-              ? "active"
-              : goal.status;
+        const nextGoalStatus = computeNextGoalStatus(entry, goal, prev);
         const needsNumericUpdate =
           goal.measurement_type === "numeric" &&
           (reportedValue !== null || mode === "edit");
@@ -826,42 +844,12 @@ async function saveCheckIn(
           nextGoalStatus !== goal.status ||
           needsNumericUpdate
         ) {
-          await client.query(
-            `UPDATE goals
-             SET
-               passes_remaining = passes_remaining + $2,
-               status = $3,
-               completed_at = CASE
-                 WHEN $3 = 'completed' THEN COALESCE(completed_at, $4)
-                 ELSE NULL
-               END,
-               current_value = CASE
-                 WHEN measurement_type <> 'numeric' THEN current_value
-                 WHEN $5::numeric IS NOT NULL THEN $5::numeric
-                 WHEN $6::boolean THEN COALESCE(
-                   (
-                     SELECT e.reported_value
-                     FROM check_in_entries e
-                     JOIN check_ins ci ON ci.id = e.check_in_id
-                     JOIN check_in_cycles c ON c.id = ci.cycle_id
-                     WHERE e.goal_id = goals.id AND e.reported_value IS NOT NULL
-                     ORDER BY c.cycle_number DESC
-                     LIMIT 1
-                   ),
-                   baseline_value
-                 )
-                 ELSE current_value
-               END
-             WHERE id = $1`,
-            [
-              goal.id,
-              passDelta,
-              nextGoalStatus,
-              now,
-              reportedValue,
-              mode === "edit",
-            ],
-          );
+          pendingGoalUpdates.push({
+            goal,
+            passDelta,
+            nextGoalStatus,
+            needsNumericUpdate,
+          });
         }
 
         savedEntriesByGoal.set(goal.id, {
@@ -875,69 +863,116 @@ async function saveCheckIn(
         });
       }
 
-      if (milestonesToUncheck.length > 0) {
+      // Apply completions before reactivations so an atomic anchor swap never
+      // collides transiently with uq_member_single_active_anchor.
+      pendingGoalUpdates.sort((a, b) =>
+        a.nextGoalStatus === b.nextGoalStatus
+          ? 0
+          : a.nextGoalStatus === "completed"
+            ? -1
+            : 1,
+      );
+
+      for (const {
+        goal,
+        passDelta,
+        nextGoalStatus,
+        needsNumericUpdate,
+      } of pendingGoalUpdates) {
+        await client.query(
+          `UPDATE goals
+           SET
+             passes_remaining = passes_remaining + $2,
+             status = $3,
+             completed_at = CASE
+               WHEN $3 = 'completed' THEN COALESCE(completed_at, $4)
+               ELSE NULL
+             END,
+             current_value = CASE
+               WHEN NOT $5::boolean THEN current_value
+               ELSE COALESCE(
+                 (
+                   SELECT e.reported_value
+                   FROM check_in_entries e
+                   JOIN check_ins ci ON ci.id = e.check_in_id
+                   JOIN check_in_cycles c ON c.id = ci.cycle_id
+                   WHERE e.goal_id = goals.id AND e.reported_value IS NOT NULL
+                   ORDER BY c.cycle_number DESC
+                   LIMIT 1
+                 ),
+                 baseline_value
+               )
+             END
+           WHERE id = $1`,
+          [goal.id, passDelta, nextGoalStatus, now, needsNumericUpdate],
+        );
+      }
+
+      if (toUncheck.length > 0) {
         await client.query(
           `UPDATE goal_milestones
            SET completed_at = NULL, completed_in_cycle_id = NULL
            WHERE id = ANY($1::uuid[])`,
-          [milestonesToUncheck],
+          [toUncheck],
         );
       }
-      if (milestonesToCheck.length > 0) {
+      if (toCheck.length > 0) {
         await client.query(
           `UPDATE goal_milestones
            SET completed_at = $2, completed_in_cycle_id = $3
            WHERE id = ANY($1::uuid[])`,
-          [milestonesToCheck, now, cycle.id],
+          [toCheck, now, cycle.id],
         );
       }
 
       if (newHelpEntryIds.length > 0) {
-        const recipientEmails = await collectPeerEmails(
-          client,
-          groupId,
-          current.membership.id,
-        );
         helpJob = {
           cycleId: cycle.id,
           memberId: current.membership.id,
           requesterName: current.user.name ?? "Alguém do grupo",
           groupName: group.name,
           entryIds: newHelpEntryIds,
-          recipientEmails,
+          recipientEmails: await collectPeerEmails(
+            client,
+            groupId,
+            current.membership.id,
+          ),
         };
       }
 
-      const uncheckedSet = new Set(milestonesToUncheck);
-      const checkedSet = new Set(milestonesToCheck);
-      const completedInCycleByGoal = new Map<
-        string,
-        Array<{ id: string; title: string }>
-      >();
-      for (const m of allMilestones) {
-        const isDoneInCycle = checkedSet.has(m.id)
-          ? true
-          : uncheckedSet.has(m.id)
-            ? false
-            : m.completed_in_cycle_id === cycle.id;
-        if (isDoneInCycle) {
-          const list = completedInCycleByGoal.get(m.goal_id) ?? [];
-          list.push({ id: m.id, title: m.title });
-          completedInCycleByGoal.set(m.goal_id, list);
-        }
-      }
-
-      const orderedEntries = eligibleGoals
-        .map((g) => savedEntriesByGoal.get(g.id))
-        .filter((e): e is NonNullable<typeof e> => Boolean(e));
+      const uncheckedSet = new Set(toUncheck);
+      const checkedSet = new Set(toCheck);
+      const completedInCycleByGoal = groupBy(
+        allMilestones.filter((m) =>
+          checkedSet.has(m.id)
+            ? true
+            : uncheckedSet.has(m.id)
+              ? false
+              : m.completed_in_cycle_id === cycle.id,
+        ),
+        (m) => m.goal_id,
+      );
 
       return {
-        check_in: serializeOwnCheckIn(
-          checkIn,
-          orderedEntries,
-          goalsById,
-          completedInCycleByGoal,
-        ),
+        check_in: {
+          ...checkIn,
+          entries: eligibleGoals
+            .map((goal) => {
+              const saved = savedEntriesByGoal.get(goal.id);
+              if (!saved) return null;
+              return {
+                ...saved,
+                goal_title: goal.title,
+                is_anchor: goal.is_anchor,
+                completed_milestones: (
+                  completedInCycleByGoal.get(goal.id) ?? []
+                ).map(({ id, title }) => ({ id, title })),
+              };
+            })
+            .filter((entry): entry is NonNullable<typeof entry> =>
+              Boolean(entry),
+            ),
+        },
       };
     },
   );

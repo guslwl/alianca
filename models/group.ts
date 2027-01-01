@@ -60,7 +60,7 @@ export async function saveMemberName(
     throw new ValidationError({ message: "Informe seu nome." });
 }
 
-export type GroupAccessMode = "read" | "member-write" | "write";
+type GroupAccessMode = "read" | "member-write" | "write";
 
 // Group lifecycle changes lock the group exclusively; member-scoped writes
 // take FOR SHARE on the group and FOR UPDATE only on the member row.

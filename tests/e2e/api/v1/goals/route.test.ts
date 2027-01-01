@@ -278,10 +278,39 @@ describe("SMART goals APIs", () => {
   }, 20000);
 
   it("veils peer goals during open and grace windows even if a future scheduled cycle exists", async () => {
-    const { ana, groupId, path, anaAnchorId, biaAnchorId } =
-      await createStartedGroup(server.baseUrl);
+    const {
+      ana,
+      bia,
+      groupId,
+      path,
+      cycle1,
+      biaMemberId,
+      anaAnchorId,
+      biaAnchorId,
+    } = await createStartedGroup(server.baseUrl);
 
     // Move cycle #1 into open phase AND insert a pre-scheduled cycle #2
+    const biaSec1 = await (
+      await req(bia, `${path}/goals`, "POST", {
+        title: "Primeira secundária da Bia",
+        measurement_type: "numeric",
+        direction: "increase",
+        baseline_value: 0,
+        target_value: 10,
+        unit: "itens",
+      })
+    ).json();
+    const biaSec2 = await (
+      await req(bia, `${path}/goals`, "POST", {
+        title: "Segunda secundária da Bia",
+        measurement_type: "numeric",
+        direction: "increase",
+        baseline_value: 0,
+        target_value: 10,
+        unit: "itens",
+      })
+    ).json();
+
     await queryTestDatabase(
       `UPDATE check_in_cycles
        SET opens_at = now() - interval '1 hour',
@@ -295,6 +324,49 @@ describe("SMART goals APIs", () => {
        VALUES ($1, 2, now() + interval '14 days', now() + interval '16 days', now() + interval '17 days')`,
       [groupId],
     );
+
+    const beforeOrder = (
+      await (await req(ana, `${path}/goals?member_id=${biaMemberId}`)).json()
+    ).goals.map((g: { id: string }) => g.id);
+    expect(beforeOrder).toEqual([
+      biaAnchorId,
+      biaSec1.goal.id,
+      biaSec2.goal.id,
+    ]);
+
+    // Bia completes biaSec1 in cycle #1 while Ana is still veiled -> order must NOT shift!
+    expect(
+      (
+        await req(bia, `${path}/cycles/${cycle1.id}/check-in`, "POST", {
+          entries: [
+            {
+              goal_id: biaAnchorId,
+              status: "on_track",
+              past_14_days: "Avancei bem na estrutura inicial do aplicativo.",
+              next_14_days: "Concluir o protótipo nas próximas duas semanas.",
+            },
+            {
+              goal_id: biaSec1.goal.id,
+              status: "completed",
+              reported_value: 10,
+              past_14_days: "Concluí todos os dez itens desta meta secundária.",
+            },
+            {
+              goal_id: biaSec2.goal.id,
+              status: "on_track",
+              reported_value: 2,
+              past_14_days: "Fiz dois itens da segunda meta secundária agora.",
+              next_14_days: "Fazer mais três itens nas próximas duas semanas.",
+            },
+          ],
+        })
+      ).status,
+    ).toBe(201);
+
+    const afterOrderVeiled = (
+      await (await req(ana, `${path}/goals?member_id=${biaMemberId}`)).json()
+    ).goals.map((g: { id: string }) => g.id);
+    expect(afterOrderVeiled).toEqual(beforeOrder);
 
     const listRes = await (await req(ana, `${path}/goals`)).json();
     const anaGoal = listRes.goals.find(

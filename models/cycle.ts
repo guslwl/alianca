@@ -18,7 +18,7 @@ export interface CycleRow {
   closed_processed_at: Date | null;
 }
 
-export interface CurrentCycleContext {
+interface CurrentCycleContext {
   cycle: CycleRow;
   phase: CyclePhase;
   viewerSubmitted: boolean;
@@ -168,7 +168,7 @@ export async function getCycleForGroup(
   const {
     rows: [row],
   } = await client.query<CycleRow & { now: Date }>(
-    `SELECT ${cycleColumns}, statement_timestamp() AS now
+    `SELECT ${cycleColumns}, clock_timestamp() AS now
      FROM check_in_cycles
      WHERE id = $1 AND group_id = $2
      ${lock}`,
