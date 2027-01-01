@@ -344,16 +344,24 @@ async function collectPeerRecipients(
   client: QueryExecutor,
   groupId: string,
   excludeMemberId: string,
-): Promise<Array<{ userId: string; email: string }>> {
-  const { rows } = await client.query<{ user_id: string; email: string }>(
-    `SELECT m.user_id, u.email
+): Promise<Array<{ memberId: string; userId: string; email: string }>> {
+  const { rows } = await client.query<{
+    id: string;
+    user_id: string;
+    email: string;
+  }>(
+    `SELECT m.id, m.user_id, u.email
      FROM group_members m
      JOIN users u ON u.id = m.user_id
      WHERE m.group_id = $1 AND m.status = 'active' AND m.id <> $2
      ORDER BY m.joined_at ASC, m.id ASC`,
     [groupId, excludeMemberId],
   );
-  return rows.map((row) => ({ userId: row.user_id, email: row.email }));
+  return rows.map((row) => ({
+    memberId: row.id,
+    userId: row.user_id,
+    email: row.email,
+  }));
 }
 
 export function getCheckInForm(
@@ -887,6 +895,8 @@ async function saveCheckIn(
               dedupeKey: `help:${cycle.id}:${batchHash}:${peer.userId}`,
               toEmail: peer.email,
               eventType: "help_request",
+              cycleId: cycle.id,
+              recipientMemberId: peer.memberId,
               payload: {
                 requester_name: requesterName,
                 group_name: group.name,

@@ -61,6 +61,7 @@ Envie `Authorization: Bearer <CRON_SECRET>`. A validação usa `timingSafeEqual`
    - Antes do claim, marca como `failed` (`max_attempts_exceeded`) linhas `processing` com lease vencido que já atingiram 5 tentativas (proteção contra poison pills).
    - Faz claim em autocommit (sem transação aberta) de até 25 linhas com `FOR UPDATE SKIP LOCKED`, lease de 2 minutos (`status = 'processing'`) e incremento atômico `attempts = attempts + 1`.
    - Antes de enviar, descarta como `failed` (`expired_before_send`) avisos `cycle_open` após `closes_at` e `cycle_grace` após `grace_ends_at`.
+   - Revalida o vínculo ativo do destinatário com o grupo do ciclo e o endereço de e-mail. Registros sem vínculo válido, incluindo os criados antes da migração de contexto, recebem `recipient_ineligible_before_send`. Se já houver check-in, o lembrete `cycle_grace` recebe `check_in_submitted_before_send`.
    - Reutiliza uma conexão não transacional durante o lote e envia cada e-mail individualmente via `infra/email.ts` usando `dedupe_key` como `Idempotency-Key` no Resend (sem API de batch, garantindo isolamento de falha e idempotência por linha).
    - Separa o envio da atualização de status no banco: se o envio concluir e o `UPDATE` falhar, registra apenas `{ name, code }` e segue o lote sem marcar o e-mail como `failed`.
    - Em `429`, respeita o header `Retry-After` numérico (limitado entre 60s e 3600s), devolve o restante do lote para `pending` (`attempts = GREATEST(0, attempts - 1)`) e encerra o tick.

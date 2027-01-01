@@ -20,6 +20,8 @@ export type OutboxInsertItem = {
     dedupeKey: string;
     toEmail: string;
     eventType: K;
+    cycleId: string;
+    recipientMemberId: string;
     payload: OutboxPayloadMap[K];
   };
 }[OutboxEventType];
@@ -29,6 +31,8 @@ interface ClaimedOutboxRow {
   dedupe_key: string;
   to_email: string;
   event_type: OutboxEventType;
+  cycle_id: string | null;
+  recipient_member_id: string | null;
   payload: OutboxPayloadMap[OutboxEventType];
   attempts: number;
 }
@@ -88,6 +92,40 @@ function isExpiredBeforeSend(
   return false;
 }
 
+async function getSuppressionReason(
+  client: QueryExecutor,
+  row: ClaimedOutboxRow,
+  nowMs: number,
+): Promise<string | null> {
+  if (isExpiredBeforeSend(row.event_type, row.payload, nowMs)) {
+    return "expired_before_send";
+  }
+
+  const {
+    rows: [recipient],
+  } = await client.query<{ submitted: boolean }>(
+    `SELECT $4::boolean AND EXISTS (
+       SELECT 1 FROM check_ins ci
+       WHERE ci.cycle_id = c.id AND ci.group_member_id = m.id
+     ) AS submitted
+     FROM check_in_cycles c
+     JOIN groups g ON g.id = c.group_id
+     JOIN group_members m ON m.group_id = g.id
+     JOIN users u ON u.id = m.user_id
+     WHERE c.id = $1 AND m.id = $2 AND lower(trim(u.email)) = $3
+       AND g.status = 'active' AND g.ends_at > statement_timestamp()
+       AND m.status = 'active'`,
+    [
+      row.cycle_id,
+      row.recipient_member_id,
+      row.to_email,
+      row.event_type === "cycle_grace",
+    ],
+  );
+  if (!recipient) return "recipient_ineligible_before_send";
+  return recipient.submitted ? "check_in_submitted_before_send" : null;
+}
+
 export async function enqueueOutboxItems(
   client: QueryExecutor,
   items: OutboxInsertItem[],
@@ -100,6 +138,8 @@ export async function enqueueOutboxItems(
   const dedupeKeys: string[] = [];
   const toEmails: string[] = [];
   const eventTypes: string[] = [];
+  const cycleIds: string[] = [];
+  const recipientMemberIds: string[] = [];
   const payloads: string[] = [];
 
   for (const item of sorted) {
@@ -109,15 +149,25 @@ export async function enqueueOutboxItems(
     dedupeKeys.push(item.dedupeKey);
     toEmails.push(item.toEmail.trim().toLowerCase());
     eventTypes.push(item.eventType);
+    cycleIds.push(item.cycleId);
+    recipientMemberIds.push(item.recipientMemberId);
     payloads.push(JSON.stringify(item.payload));
   }
 
   const { rows } = await client.query<{ id: string }>({
-    text: `INSERT INTO notification_outbox (dedupe_key, to_email, event_type, payload)
-           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[])
+    text: `INSERT INTO notification_outbox
+             (dedupe_key, to_email, event_type, payload, cycle_id, recipient_member_id)
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::uuid[], $6::uuid[])
            ON CONFLICT (dedupe_key) DO NOTHING
            RETURNING id`,
-    values: [dedupeKeys, toEmails, eventTypes, payloads],
+    values: [
+      dedupeKeys,
+      toEmails,
+      eventTypes,
+      payloads,
+      cycleIds,
+      recipientMemberIds,
+    ],
   });
 
   return rows.map((row) => row.id);
@@ -163,7 +213,8 @@ async function claimBatch(
                attempts = o.attempts + 1
            FROM candidates
            WHERE o.id = candidates.id
-           RETURNING o.id, o.dedupe_key, o.to_email, o.event_type, o.payload, o.attempts`,
+           RETURNING o.id, o.dedupe_key, o.to_email, o.event_type, o.payload, o.attempts,
+                     o.cycle_id, o.recipient_member_id`,
     values: filterByIds
       ? [DEFAULT_BATCH_SIZE, MAX_ATTEMPTS, ownerId, onlyIds]
       : [DEFAULT_BATCH_SIZE, MAX_ATTEMPTS, ownerId],
@@ -259,10 +310,14 @@ export async function dispatchOutbox(
             break;
           }
 
-          unprocessedIndex = i + 1;
           const row = batch[i];
-
-          if (isExpiredBeforeSend(row.event_type, row.payload, nowMs)) {
+          const suppressionReason = await getSuppressionReason(
+            await ensureClient(),
+            row,
+            nowMs,
+          );
+          unprocessedIndex = i + 1;
+          if (suppressionReason) {
             try {
               const db = await ensureClient();
               await db.query({
@@ -270,11 +325,11 @@ export async function dispatchOutbox(
                        SET status = 'failed',
                            lock_owner = NULL,
                            locked_until = NULL,
-                           last_error = 'expired_before_send'
+                           last_error = $3
                        WHERE id = $1::uuid
                          AND status = 'processing'
                          AND lock_owner = $2::uuid`,
-                values: [row.id, ownerId],
+                values: [row.id, ownerId, suppressionReason],
               });
               result.failed += 1;
             } catch (dbError) {

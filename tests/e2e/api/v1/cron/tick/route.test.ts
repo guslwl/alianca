@@ -781,7 +781,144 @@ describe("POST /api/v1/cron/tick", () => {
     expect(statusBody.dependencies.database.opened_connections).toBe(1);
   }, 25000);
 
+  it("counts a check-in committed while closure waits for the cycle lock", async () => {
+    const { groupId, cycle1, anaMemberId } = await createStartedGroup(
+      server.baseUrl,
+    );
+    await moveCycleToPast(groupId, cycle1.id);
+    await clearMailbox();
+
+    const submitting = new Client(getTestEnvironment().database);
+    await submitting.connect();
+    let tickResult: ReturnType<typeof expectTickRan> | undefined;
+    try {
+      await submitting.query("BEGIN");
+      const {
+        rows: [{ pid }],
+      } = await submitting.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+      await submitting.query(
+        "SELECT id FROM check_in_cycles WHERE id = $1 FOR SHARE",
+        [cycle1.id],
+      );
+      await submitting.query(
+        "INSERT INTO check_ins (cycle_id, group_member_id, submitted_in_grace) VALUES ($1, $2, true)",
+        [cycle1.id, anaMemberId],
+      );
+
+      tickResult = expectTickRan();
+      await expect
+        .poll(
+          async () => {
+            const {
+              rows: [row],
+            } = await queryTestDatabase<{ waiting: boolean }>(
+              `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE $1::int = ANY(pg_blocking_pids(pid))
+               AND query LIKE '%FROM check_in_cycles%'
+               AND query LIKE '%FOR UPDATE%'
+           ) AS waiting`,
+              [pid],
+            );
+            return row.waiting;
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(true);
+      await submitting.query("COMMIT");
+    } finally {
+      await submitting.end();
+      await tickResult;
+    }
+
+    expect((await tickResult)?.enqueued).toMatchObject({
+      cycle_zero_submissions: 0,
+      cycle_missed_digest: 1,
+    });
+    expect((await listEmails()).map((email) => email.to)).toEqual([
+      ["ana@example.com"],
+    ]);
+  }, 25_000);
+
+  it("suppresses a pending private notification after its recipient leaves", async () => {
+    const { bia, path, cycle1, biaMemberId } = await createStartedGroup(
+      server.baseUrl,
+    );
+    await queryTestDatabase(
+      `INSERT INTO notification_outbox
+         (dedupe_key, to_email, event_type, payload, cycle_id, recipient_member_id)
+       VALUES ('pending-help', 'bia@example.com', 'help_request',
+               '{"requester_name":"Ana","group_name":"Mesa"}', $1, $2)`,
+      [cycle1.id, biaMemberId],
+    );
+    expect((await req(bia, `${path}/membership`, "DELETE")).status).toBe(200);
+    await clearMailbox();
+
+    await expectTickRan();
+    const { rows } = await queryTestDatabase(
+      "SELECT status, last_error FROM notification_outbox WHERE dedupe_key = 'pending-help'",
+    );
+    expect(rows).toEqual([
+      {
+        status: "failed",
+        last_error: "recipient_ineligible_before_send",
+      },
+    ]);
+    expect((await listEmails()).flatMap((email) => email.to)).not.toContain(
+      "bia@example.com",
+    );
+  });
+
+  it("suppresses a pending grace reminder after its recipient submits", async () => {
+    const { ana, path, cycle1, anaMemberId, anaAnchorId } =
+      await createStartedGroup(server.baseUrl);
+    await moveCycleToGrace(cycle1.id);
+    await queryTestDatabase(
+      `INSERT INTO notification_outbox
+         (dedupe_key, to_email, event_type, payload, cycle_id, recipient_member_id)
+       SELECT 'pending-grace', 'ana@example.com', 'cycle_grace',
+              jsonb_build_object('group_name', 'Mesa', 'cycle_number', cycle_number,
+                'grace_ends_at', grace_ends_at, 'timezone', 'America/Sao_Paulo'),
+              id, $2
+       FROM check_in_cycles WHERE id = $1`,
+      [cycle1.id, anaMemberId],
+    );
+    expect(
+      (
+        await req(ana, `${path}/cycles/${cycle1.id}/check-in`, "POST", {
+          entries: [
+            {
+              goal_id: anaAnchorId,
+              status: "on_track",
+              reported_value: 5,
+              past_14_days: "Avancei cinco itens ao longo da quinzena.",
+              next_14_days: "Vou continuar o trabalho na próxima quinzena.",
+            },
+          ],
+        })
+      ).status,
+    ).toBe(201);
+    await clearMailbox();
+
+    await expectTickRan();
+    const { rows } = await queryTestDatabase(
+      "SELECT status, last_error FROM notification_outbox WHERE dedupe_key = 'pending-grace'",
+    );
+    expect(rows).toEqual([
+      {
+        status: "failed",
+        last_error: "check_in_submitted_before_send",
+      },
+    ]);
+    expect((await listEmails()).map((email) => email.to)).toEqual([
+      ["bia@example.com"],
+    ]);
+  });
+
   it("enforces lock_owner fencing, attempts increment, poison-pill failure, pre-send expiry suppression, and future retry deferral", async () => {
+    const { cycle1, anaMemberId } = await createStartedGroup(server.baseUrl);
     const oldOwner = randomUUID();
     const activeOwner = randomUUID();
     const futureClose = "2028-01-18T03:00:00.000Z";
@@ -790,7 +927,7 @@ describe("POST /api/v1/cron/tick", () => {
     const seeded = await queryTestDatabase<{ id: string; dedupe_key: string }>(
       `INSERT INTO notification_outbox (dedupe_key, to_email, event_type, payload, status, attempts, lock_owner, locked_until, next_retry_at)
        VALUES
-         ('stale-key', 'stale@example.com', 'cycle_open', jsonb_build_object('group_name','Mesa Recuperada','cycle_number',1,'closes_at',$1::text,'timezone','America/Sao_Paulo'), 'processing', 1, $3::uuid, statement_timestamp() - interval '1 minute', statement_timestamp() - interval '1 minute'),
+         ('stale-key', 'ana@example.com', 'cycle_open', jsonb_build_object('group_name','Mesa Recuperada','cycle_number',1,'closes_at',$1::text,'timezone','America/Sao_Paulo'), 'processing', 1, $3::uuid, statement_timestamp() - interval '1 minute', statement_timestamp() - interval '1 minute'),
          ('active-key', 'active@example.com', 'cycle_open', jsonb_build_object('group_name','Mesa Ativa','cycle_number',1,'closes_at',$1::text,'timezone','America/Sao_Paulo'), 'processing', 1, $4::uuid, statement_timestamp() + interval '2 minutes', statement_timestamp() - interval '1 minute'),
          ('poison-key', 'poison@example.com', 'cycle_open', jsonb_build_object('group_name','Mesa Poison','cycle_number',1,'closes_at',$1::text,'timezone','America/Sao_Paulo'), 'processing', 5, $3::uuid, statement_timestamp() - interval '1 minute', statement_timestamp() - interval '1 minute'),
          ('expired-open-key', 'expopen@example.com', 'cycle_open', jsonb_build_object('group_name','Mesa Expirada','cycle_number',1,'closes_at',$2::text,'timezone','America/Sao_Paulo'), 'pending', 0, NULL, NULL, statement_timestamp() - interval '1 minute'),
@@ -800,6 +937,10 @@ describe("POST /api/v1/cron/tick", () => {
       [futureClose, pastIso, oldOwner, activeOwner],
     );
     const idByKey = new Map(seeded.rows.map((r) => [r.dedupe_key, r.id]));
+    await queryTestDatabase(
+      "UPDATE notification_outbox SET cycle_id = $1, recipient_member_id = $2 WHERE dedupe_key = 'stale-key'",
+      [cycle1.id, anaMemberId],
+    );
 
     await clearMailbox();
 
@@ -876,7 +1017,7 @@ describe("POST /api/v1/cron/tick", () => {
 
     const emails = await listEmails();
     expect(emails).toHaveLength(1);
-    expect(emails[0].to).toEqual(["stale@example.com"]);
+    expect(emails[0].to).toEqual(["ana@example.com"]);
   });
 
   it("delivers check-in help_request via onlyIds without flushing unrelated pending rows and avoids duplicate rows on toggle", async () => {
@@ -973,6 +1114,10 @@ describe("POST /api/v1/cron/tick", () => {
   }, 25000);
 
   it("rejects invalid dedupeKey values in enqueueOutboxItems and sorts valid keys on insert", async () => {
+    const deliveryContext = {
+      cycleId: randomUUID(),
+      recipientMemberId: randomUUID(),
+    };
     const client = new Client(getTestEnvironment().database);
     await client.connect();
     try {
@@ -988,6 +1133,7 @@ describe("POST /api/v1/cron/tick", () => {
           enqueueOutboxItems(client, [
             {
               dedupeKey: badKey,
+              ...deliveryContext,
               toEmail: "User@Example.com",
               eventType: "help_request",
               payload: { requester_name: "Ana", group_name: "Mesa" },
@@ -999,12 +1145,14 @@ describe("POST /api/v1/cron/tick", () => {
       const ids = await enqueueOutboxItems(client, [
         {
           dedupeKey: "z-key",
+          ...deliveryContext,
           toEmail: "  UPPER@EXAMPLE.COM ",
           eventType: "help_request",
           payload: { requester_name: "Ana", group_name: "Mesa" },
         },
         {
           dedupeKey: "a-key",
+          ...deliveryContext,
           toEmail: "second@example.com",
           eventType: "help_request",
           payload: { requester_name: "Bia", group_name: "Mesa" },

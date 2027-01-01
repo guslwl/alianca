@@ -33,7 +33,6 @@ interface LockedCycleRow {
   cycle_number: number;
   grace_ends_at: Date;
   now: Date;
-  has_any_check_in: boolean;
 }
 
 interface ActiveMemberClosureRow {
@@ -113,11 +112,13 @@ async function enqueueCycleOpenNotifications(
   client: QueryExecutor,
 ): Promise<number> {
   const result = await client.query(
-    `INSERT INTO notification_outbox (dedupe_key, to_email, event_type, payload)
+    `INSERT INTO notification_outbox (dedupe_key, to_email, event_type, cycle_id, recipient_member_id, payload)
      SELECT
        'open:' || c.id || ':' || u.id,
        lower(trim(u.email)),
        'cycle_open',
+       c.id,
+       m.id,
        jsonb_build_object(
          'group_name', g.name,
          'cycle_number', c.cycle_number,
@@ -145,11 +146,13 @@ async function enqueueCycleGraceNotifications(
   client: QueryExecutor,
 ): Promise<number> {
   const result = await client.query(
-    `INSERT INTO notification_outbox (dedupe_key, to_email, event_type, payload)
+    `INSERT INTO notification_outbox (dedupe_key, to_email, event_type, cycle_id, recipient_member_id, payload)
      SELECT
        'grace:' || c.id || ':' || u.id,
        lower(trim(u.email)),
        'cycle_grace',
+       c.id,
+       m.id,
        jsonb_build_object(
          'group_name', g.name,
          'cycle_number', c.cycle_number,
@@ -220,12 +223,7 @@ async function closeExpiredCycles(
                  id,
                  cycle_number,
                  grace_ends_at,
-                 statement_timestamp() AS now,
-                 EXISTS (
-                   SELECT 1
-                   FROM check_ins ci
-                   WHERE ci.cycle_id = check_in_cycles.id
-                 ) AS has_any_check_in
+                 statement_timestamp() AS now
                FROM check_in_cycles
                WHERE id = $1::uuid
                  AND closed_processed_at IS NULL
@@ -291,11 +289,22 @@ async function closeExpiredCycles(
       );
       if (eligible.length === 0) return;
 
-      if (!cycle.has_any_check_in) {
+      // Read after acquiring the cycle lock so submissions that committed
+      // while the lock was being acquired are visible.
+      const {
+        rows: [presence],
+      } = await tx.query<{ submitted: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM check_ins WHERE cycle_id = $1) AS submitted",
+        [cycle.id],
+      );
+
+      if (!presence.submitted) {
         const items: OutboxInsertItem[] = eligible.map((member) => ({
           dedupeKey: `zero:${cycle.id}:${member.user_id}`,
           toEmail: member.email,
           eventType: "cycle_zero_submissions",
+          cycleId: cycle.id,
+          recipientMemberId: member.id,
           payload: {
             group_name: group.name,
             cycle_number: cycle.cycle_number,
@@ -320,6 +329,8 @@ async function closeExpiredCycles(
         dedupeKey: `missed:${cycle.id}:${recipient.user_id}`,
         toEmail: recipient.email,
         eventType: "cycle_missed_digest",
+        cycleId: cycle.id,
+        recipientMemberId: recipient.id,
         payload: {
           group_name: group.name,
           cycle_number: cycle.cycle_number,
