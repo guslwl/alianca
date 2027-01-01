@@ -18,6 +18,7 @@ import { memberName, updateName } from "@/models/user";
 import { localDate, requiredText } from "@/models/validation";
 
 import { acceptsMembersSQL, fitsFirstWindowSQL } from "@/models/group-calendar";
+import { createFirstCycle } from "@/models/cycle";
 
 const timezones = new Set<string>([
   "UTC",
@@ -59,22 +60,25 @@ export async function saveMemberName(
     throw new ValidationError({ message: "Informe seu nome." });
 }
 
-// Every membership change locks the group first. Re-read the exact membership
-// after waiting, so a stale request cannot act on a new join or a former role.
+type GroupAccessMode = "read" | "member-write" | "write";
+
+// Group lifecycle changes lock the group exclusively; member-scoped writes
+// take FOR SHARE on the group and FOR UPDATE only on the member row.
 export function withCurrentGroup<T>(
   actor: AuthenticatedActor,
   groupId: string,
-  access: "read" | "write",
+  access: GroupAccessMode,
   run: (client: QueryExecutor, actor: MemberActor, group: Group) => Promise<T>,
 ) {
-  const lock = access === "read" ? "FOR SHARE" : "FOR UPDATE";
+  const groupLock = access === "write" ? "FOR UPDATE" : "FOR SHARE";
+  const memberLock = access === "read" ? "FOR SHARE" : "FOR UPDATE";
   const member = actor.membership;
   if (member?.groupId !== groupId) throw new ForbiddenError();
   return database.withTransaction(async (client) => {
     const {
       rows: [group],
     } = await client.query<Group>(
-      `SELECT ${groupColumns} FROM groups WHERE id = $1 ${lock}`,
+      `SELECT ${groupColumns} FROM groups WHERE id = $1 ${groupLock}`,
       [groupId],
     );
     if (!group) throw new NotFoundError();
@@ -83,7 +87,7 @@ export function withCurrentGroup<T>(
     } = await client.query<ActorMembership>(
       `SELECT ${membershipColumns} FROM group_members
        WHERE id = $1 AND group_id = $2 AND user_id = $3 AND ${currentStatuses}
-       ${lock}`,
+       ${memberLock}`,
       [member.id, groupId, actor.user.id],
     );
     if (!membership) throw new ForbiddenError();
@@ -286,10 +290,7 @@ export function startGroup(actor: AuthenticatedActor, groupId: string) {
        WHERE id = $1 RETURNING ${groupColumns}`,
         [groupId],
       );
-      if (!(await fitsFirstWindow(client, groupId)))
-        throw new ConflictError({
-          message: "Não há tempo para um check-in antes do encerramento.",
-        });
+      await createFirstCycle(client, groupId);
       return { group: started };
     },
   );

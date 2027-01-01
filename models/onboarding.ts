@@ -12,7 +12,7 @@ import { requiredText } from "@/models/validation";
 
 import {
   acceptsMembersSQL,
-  firstEligibleCycleSQL,
+  firstEligibleCycleForGroupSQL,
 } from "@/models/group-calendar";
 
 export const onboardingSchema = z.strictObject({
@@ -70,7 +70,7 @@ export function completeOnboarding(
        SET terms_accepted_at = statement_timestamp(), letter_content = $2,
            letter_sealed_at = statement_timestamp(), hope_note = $3,
            status = 'active', activated_at = statement_timestamp(),
-           first_eligible_cycle_number = ${firstEligibleCycleSQL}
+           first_eligible_cycle_number = ${firstEligibleCycleForGroupSQL}
        FROM groups g CROSS JOIN (SELECT statement_timestamp() AS activation_time) clock
        WHERE m.id = $1 AND g.id = m.group_id AND m.status = 'preparing'
          AND m.letter_sealed_at IS NULL AND ${acceptsMembersSQL}
