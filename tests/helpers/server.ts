@@ -122,7 +122,32 @@ async function waitForServer(
   );
 }
 
+async function waitForExternalServer(baseUrl: string): Promise<void> {
+  const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(baseUrl);
+      await response.body?.cancel();
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+  }
+
+  throw new Error(`Timed out waiting for Next.js server at ${baseUrl}.`);
+}
+
 export async function startTestServer(): Promise<TestServer> {
+  const externalBaseUrl = process.env.TEST_BASE_URL?.trim();
+  if (externalBaseUrl) {
+    await waitForExternalServer(externalBaseUrl);
+    return {
+      baseUrl: externalBaseUrl,
+      stop: async () => {},
+    };
+  }
+
   const port = await getAvailablePort();
   const baseUrl = `http://${HOST}:${port}`;
 

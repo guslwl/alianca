@@ -52,6 +52,7 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    "infra/migration-template.ts",
   ]),
 ]);
 
