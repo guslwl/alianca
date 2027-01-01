@@ -1,0 +1,100 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { queryTestDatabase } from "@/tests/helpers/database";
+import {
+  clearMailbox,
+  extractMagicLink,
+  getLatestEmail,
+} from "@/tests/helpers/email";
+import {
+  startTestServer,
+  TEST_SERVER_HOOK_TIMEOUT_MS,
+  type TestServer,
+} from "@/tests/helpers/server";
+
+describe("GET /api/v1/user", () => {
+  let server: TestServer | undefined;
+
+  beforeAll(async () => {
+    server = await startTestServer();
+    const response = await fetch(`${server.baseUrl}/api/v1/migrations`, {
+      method: "POST",
+    });
+    await response.body?.cancel();
+  }, TEST_SERVER_HOOK_TIMEOUT_MS);
+
+  beforeEach(async () => {
+    await clearMailbox();
+    await queryTestDatabase("DELETE FROM sessions;");
+    await queryTestDatabase("DELETE FROM magic_links;");
+    await queryTestDatabase("DELETE FROM rate_limits;");
+    await queryTestDatabase("DELETE FROM users;");
+  });
+
+  afterAll(async () => {
+    if (server) {
+      await server.stop();
+      server = undefined;
+    }
+  });
+
+  it("returns 401 for anonymous and invalid session cookies", async () => {
+    const anonResponse = await fetch(`${server!.baseUrl}/api/v1/user`);
+    expect(anonResponse.status).toBe(401);
+
+    const invalidResponse = await fetch(`${server!.baseUrl}/api/v1/user`, {
+      headers: { Cookie: "alianca_session=invalid-token-value" },
+    });
+    expect(invalidResponse.status).toBe(401);
+  });
+
+  it("renews session expiration when remaining lifetime drops below 15 days", async () => {
+    const linkResponse = await fetch(`${server!.baseUrl}/api/v1/magic-links`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.50",
+      },
+      body: JSON.stringify({ email: "renova@example.com" }),
+    });
+    await linkResponse.body?.cancel();
+    expect(linkResponse.status).toBe(202);
+
+    const captured = await getLatestEmail();
+    const { token } = extractMagicLink(captured!.text);
+
+    const sessionResponse = await fetch(`${server!.baseUrl}/api/v1/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    expect(sessionResponse.status).toBe(201);
+    const cookiePair =
+      sessionResponse.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+    // Move expires_at to 5 days from now (< 15-day renewal threshold)
+    await queryTestDatabase(
+      "UPDATE sessions SET expires_at = NOW() + INTERVAL '5 days';",
+    );
+
+    const beforeCheck = await queryTestDatabase<{ expires_at: Date }>(
+      "SELECT expires_at FROM sessions;",
+    );
+    const previousExpiry = new Date(beforeCheck.rows[0]!.expires_at).getTime();
+
+    const userResponse = await fetch(`${server!.baseUrl}/api/v1/user`, {
+      headers: { Cookie: cookiePair },
+    });
+    expect(userResponse.status).toBe(200);
+    expect(userResponse.headers.get("set-cookie")).toContain(
+      "alianca_session=",
+    );
+
+    const afterCheck = await queryTestDatabase<{ expires_at: Date }>(
+      "SELECT expires_at FROM sessions;",
+    );
+    const renewedExpiry = new Date(afterCheck.rows[0]!.expires_at).getTime();
+    expect(renewedExpiry).toBeGreaterThan(
+      previousExpiry + 20 * 24 * 60 * 60 * 1000,
+    );
+  });
+});
