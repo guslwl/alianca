@@ -66,6 +66,9 @@ try {
   compose("up", "-d", "--wait");
   const port = await getAvailablePort();
   const baseUrl = "http://" + HOST + ":" + port;
+  let unconfiguredPort = await getAvailablePort();
+  while (unconfiguredPort === port) unconfiguredPort = await getAvailablePort();
+  const unconfiguredUrl = "http://" + HOST + ":" + unconfiguredPort;
   const pgPort = publishedPort("database", 5432);
   const dbUrl = new URL(defaults.DATABASE_URL!);
   dbUrl.hostname = HOST;
@@ -92,12 +95,21 @@ try {
   const { result } = concurrently(
     [
       { name: "next", command: "next start -H " + HOST + " -p " + port, env },
-      { name: "tests", command: "vitest run", env },
+      {
+        name: "unconfigured",
+        command: "next start -H " + HOST + " -p " + unconfiguredPort,
+        env: { ...env, APP_URL: unconfiguredUrl, MIGRATIONS_SECRET: "" },
+      },
+      {
+        name: "tests",
+        command: "vitest run",
+        env: { ...env, TEST_UNCONFIGURED_URL: unconfiguredUrl },
+      },
     ],
     {
       killOthersOn: ["success", "failure"],
       successCondition: "command-tests",
-      hide: "next",
+      hide: ["next", "unconfigured"],
     },
   );
   await result.catch(() => {

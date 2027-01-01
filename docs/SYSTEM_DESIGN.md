@@ -35,7 +35,7 @@ Invoke-RestMethod -Method Get -Uri "$env:APP_URL/api/v1/migrations" -Headers $he
 Invoke-RestMethod -Method Post -Uri "$env:APP_URL/api/v1/migrations" -Headers $headers
 ```
 
-Em `next dev` fora da Vercel, sem segredo configurado, o acesso aceita apenas um Host local e, quando presente, uma origem correspondente. `npm test` gera uma credencial temporária por execução.
+O comando `npm run dev` restringe o servidor a `127.0.0.1`. Não exponha esse servidor por túneis ou proxies sem configurar o segredo. Em desenvolvimento fora da Vercel, sem segredo configurado, o acesso aceita apenas um Host local e, quando presente, uma origem correspondente. `npm test` gera uma credencial temporária por execução.
 
 ### Diagrama de Arquitetura
 
@@ -503,5 +503,6 @@ DIRECT_DATABASE_URL="postgresql://...direct..."   # Exclusivo para node-pg-migra
 APP_URL="https://alianca.app"
 RESEND_API_KEY="..."
 EMAIL_FROM="Aliança <avisos@alianca.app>"
+MIGRATIONS_SECRET="..."
 CRON_SECRET="..."
 ```

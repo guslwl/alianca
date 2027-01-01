@@ -25,8 +25,17 @@ async function waitForExternalServer(baseUrl: string): Promise<void> {
   throw new Error(`Timed out waiting for Next.js server at ${baseUrl}.`);
 }
 
-export async function startTestServer(): Promise<TestServer> {
-  const { baseUrl } = getTestEnvironment();
+export async function startTestServer(
+  profile: "default" | "withoutMigrationSecret" = "default",
+): Promise<TestServer> {
+  const { baseUrl } = getTestEnvironment(
+    profile === "withoutMigrationSecret"
+      ? {
+          ...process.env,
+          TEST_BASE_URL: process.env.TEST_UNCONFIGURED_URL,
+        }
+      : process.env,
+  );
   await waitForExternalServer(baseUrl);
   // The test runner owns the shared Next.js process.
   return { baseUrl, stop: async () => {} };

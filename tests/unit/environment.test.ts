@@ -1,3 +1,4 @@
+import { scripts } from "@/package.json";
 import { expect, it } from "vitest";
 import { getTestEnvironment } from "@/tests/helpers/environment";
 
@@ -23,4 +24,8 @@ it("refuses development databases, shared mailboxes and remote test targets", ()
       "isolated test stack",
     );
   }
+});
+
+it("binds the development server only to loopback", () => {
+  expect(scripts.dev).toBe("next dev --hostname 127.0.0.1");
 });
