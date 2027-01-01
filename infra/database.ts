@@ -93,8 +93,26 @@ export function getClientConfig(): ClientConfig {
   );
 }
 
+export function getDirectClientConfig(): ClientConfig {
+  const directDatabaseUrl = process.env.DIRECT_DATABASE_URL?.trim();
+  if (directDatabaseUrl) {
+    return {
+      connectionString: normalizeDatabaseUrl(directDatabaseUrl),
+      ssl: getSSLConfig(),
+    };
+  }
+
+  return getClientConfig();
+}
+
 export async function getNewClient(): Promise<Client> {
   const client = new Client(getClientConfig());
+  await client.connect();
+  return client;
+}
+
+export async function getNewDirectClient(): Promise<Client> {
+  const client = new Client(getDirectClientConfig());
   await client.connect();
   return client;
 }
@@ -115,6 +133,7 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
 const database = {
   query,
   getNewClient,
+  getNewDirectClient,
 };
 
 export default database;
