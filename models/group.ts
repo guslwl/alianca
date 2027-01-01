@@ -18,6 +18,7 @@ import { memberName, updateName } from "@/models/user";
 import { localDate, requiredText } from "@/models/validation";
 
 import { acceptsMembersSQL, fitsFirstWindowSQL } from "@/models/group-calendar";
+import { createFirstCycle } from "@/models/cycle";
 
 const timezones = new Set<string>([
   "UTC",
@@ -286,10 +287,7 @@ export function startGroup(actor: AuthenticatedActor, groupId: string) {
        WHERE id = $1 RETURNING ${groupColumns}`,
         [groupId],
       );
-      if (!(await fitsFirstWindow(client, groupId)))
-        throw new ConflictError({
-          message: "Não há tempo para um check-in antes do encerramento.",
-        });
+      await createFirstCycle(client, groupId);
       return { group: started };
     },
   );

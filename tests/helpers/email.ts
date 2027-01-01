@@ -37,7 +37,7 @@ export async function clearMailbox(): Promise<void> {
   }
 }
 
-export async function getLatestEmail(): Promise<CapturedEmail | null> {
+export async function listEmails(): Promise<CapturedEmail[]> {
   const apiUrl = getTestEnvironment().mailpitUrl;
   const listResponse = await fetch(`${apiUrl}/api/v1/messages`);
   if (!listResponse.ok) {
@@ -47,26 +47,32 @@ export async function getLatestEmail(): Promise<CapturedEmail | null> {
   }
 
   const listBody = (await listResponse.json()) as MailpitListResponse;
-  const latest = listBody.messages[0];
-  if (!latest) {
-    return null;
-  }
+  return Promise.all(
+    listBody.messages.map(async (item) => {
+      const messageResponse = await fetch(
+        `${apiUrl}/api/v1/message/${item.ID}`,
+      );
+      if (!messageResponse.ok) {
+        throw new Error(
+          `Failed to read Mailpit message ${item.ID} (HTTP ${messageResponse.status}).`,
+        );
+      }
+      const messageBody =
+        (await messageResponse.json()) as MailpitMessageResponse;
+      return {
+        id: messageBody.ID,
+        to: messageBody.To.map((recipient) => recipient.Address),
+        subject: messageBody.Subject,
+        text: messageBody.Text,
+        html: messageBody.HTML,
+      };
+    }),
+  );
+}
 
-  const messageResponse = await fetch(`${apiUrl}/api/v1/message/${latest.ID}`);
-  if (!messageResponse.ok) {
-    throw new Error(
-      `Failed to read Mailpit message ${latest.ID} (HTTP ${messageResponse.status}).`,
-    );
-  }
-
-  const messageBody = (await messageResponse.json()) as MailpitMessageResponse;
-  return {
-    id: messageBody.ID,
-    to: messageBody.To.map((recipient) => recipient.Address),
-    subject: messageBody.Subject,
-    text: messageBody.Text,
-    html: messageBody.HTML,
-  };
+export async function getLatestEmail(): Promise<CapturedEmail | null> {
+  const emails = await listEmails();
+  return emails[0] ?? null;
 }
 
 export function extractMagicLink(text: string): {

@@ -74,7 +74,7 @@ Metas numéricas aceitam `increase` ou `decrease` e até duas casas decimais. O 
 
 Ambos os formatos admitem `deadline_at` futuro até o encerramento do grupo, `why_context`, `why_is_public` (padrão `false`) e `private_notes`. O prazo padrão é o do grupo.
 
-O vínculo em preparação ainda não tem quinzena elegível. Quem conclui em rascunho entra na primeira. Para quem conclui depois do início, a API calcula a próxima quinzena completa em períodos de 14 dias no horário local a partir de `started_at`. As fronteiras locais são convertidas em instantes antes da comparação. Em uma hora repetida, vale o horário padrão. A rota de início registra o instante de início, sem criar registros de check-in.
+O vínculo em preparação ainda não tem quinzena elegível. Quem conclui em rascunho entra na primeira. Para quem conclui depois do início, a API calcula a próxima quinzena completa em períodos de 14 dias no horário local a partir de `started_at`. As fronteiras locais são convertidas em instantes antes da comparação. Em uma hora repetida, vale o horário padrão. A rota de início registra o instante de início e agenda o primeiro ciclo em `check_in_cycles`.
 
 ## Erros
 
