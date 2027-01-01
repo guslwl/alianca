@@ -33,7 +33,8 @@ Read these durable specifications before designing or implementing features:
 - `npm run lint` — Run ESLint across the repository.
 - `npm run format` — Format files with Prettier.
 - `npm run format:check` — Check formatting with Prettier without modifying files.
-- `npm test` — Build the production app and run Vitest tests (requires local Docker services running via `npm run services:up`).
+- `npm run migrations:create <name>` — Create a new UP-only TypeScript migration in `infra/migrations/` via `node-pg-migrate`.
+- `npm test` — Build the production app, start PostgreSQL via Docker, run Next.js and Vitest in parallel via `concurrently`, and tear down Docker services at the end.
 - `npm run services:up` — Start local Docker services (PostgreSQL 19.0) and wait until healthy.
 - `npm run services:stop` — Stop local Docker services without removing containers.
 - `npm run services:down` — Stop and remove local Docker service containers.

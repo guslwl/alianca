@@ -19,7 +19,7 @@ const TEST_MIGRATION_TIMESTAMP = 9999999999002;
 const TEST_MIGRATION_NAME = `${TEST_MIGRATION_TIMESTAMP}_e2e_post_run_check`;
 const TEST_MIGRATION_FILE = path.join(
   MIGRATIONS_DIR,
-  `${TEST_MIGRATION_NAME}.sql`,
+  `${TEST_MIGRATION_NAME}.ts`,
 );
 const TEST_TABLE_NAME = "_e2e_migration_post_check";
 
@@ -73,7 +73,7 @@ describe("POST /api/v1/migrations", () => {
   it("runs pending migrations on first POST (201) and is idempotent on second POST (200)", async () => {
     fs.writeFileSync(
       TEST_MIGRATION_FILE,
-      `-- Up Migration\nCREATE TABLE ${TEST_TABLE_NAME} (id INTEGER PRIMARY KEY);\n`,
+      `import type { MigrationBuilder } from "node-pg-migrate";\n\nexport async function up(pgm: MigrationBuilder): Promise<void> {\n  pgm.createTable("${TEST_TABLE_NAME}", { id: { type: "integer", primaryKey: true } });\n}\n`,
       "utf8",
     );
 
@@ -89,7 +89,7 @@ describe("POST /api/v1/migrations", () => {
     const firstBody = (await firstResponse.json()) as MigrationResponseItem[];
     expect(firstBody).toEqual([
       {
-        path: `infra/migrations/${TEST_MIGRATION_NAME}.sql`,
+        path: `infra/migrations/${TEST_MIGRATION_NAME}.ts`,
         name: TEST_MIGRATION_NAME,
         timestamp: TEST_MIGRATION_TIMESTAMP,
       },
