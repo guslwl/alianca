@@ -28,39 +28,61 @@ export interface Actor {
   membership: ActorMembership | null;
 }
 
-export type AuthorizationFeature =
-  | "read:self"
-  | "update:self"
-  | "create:group"
-  | "accept:invite"
-  | "complete:onboarding"
-  | "start:group"
-  | "rotate:invite_code"
-  | "read:group"
-  | "leave:group"
-  | "read:mural"
-  | "create:checkin"
-  | "edit:checkin"
-  | "read:peer_checkin"
-  | "create:goal"
-  | "update:goal"
-  | "read:goal_private_notes"
-  | "read:letter"
-  | "edit:hope_note";
-
-export interface AuthorizationResource {
-  groupId?: string;
-  groupStatus?: GroupStatus;
-  groupEndsAt?: Date;
-  ownerMemberId?: string;
-  cyclePhase?: CyclePhase;
-  viewerSubmittedCheckIn?: boolean;
-  entryStatus?: CheckInEntryStatus;
-  entryRequestedHelp?: boolean;
-  now?: Date;
+interface GroupResource {
+  groupId: string;
 }
 
-export interface GoalRecord {
+interface MemberResource extends GroupResource {
+  ownerMemberId: string;
+}
+
+interface CycleResource extends GroupResource {
+  cyclePhase: CyclePhase;
+  cycleNumber: number;
+}
+
+interface PeerResource extends MemberResource {
+  cyclePhase: CyclePhase;
+  viewerSubmittedCheckIn: boolean;
+}
+
+export type AuthorizationRequest =
+  | [feature: "read:self" | "update:self" | "create:group" | "accept:invite"]
+  | [
+      feature:
+        | "complete:onboarding"
+        | "leave:group"
+        | "read:group"
+        | "read:mural"
+        | "create:goal",
+      resource: GroupResource,
+    ]
+  | [
+      feature: "start:group" | "rotate:invite_code",
+      resource: GroupResource & { groupStatus: GroupStatus },
+    ]
+  | [feature: "create:checkin", resource: CycleResource]
+  | [feature: "edit:checkin", resource: CycleResource & MemberResource]
+  | [feature: "read:peer_checkin", resource: PeerResource]
+  | [
+      feature: "read:peer_entry",
+      resource: PeerResource & {
+        entryStatus: CheckInEntryStatus;
+        entryRequestedHelp: boolean;
+      },
+    ]
+  | [
+      feature: "update:goal" | "read:goal_private_notes" | "edit:hope_note",
+      resource: MemberResource,
+    ]
+  | [
+      feature: "read:letter",
+      resource: MemberResource & { groupEndsAt: Date; now?: Date },
+    ];
+
+export type AuthorizationFeature = AuthorizationRequest[0];
+
+export interface GoalRecord extends GroupResource {
   id: string;
   groupMemberId: string;
   isAnchor: boolean;
@@ -78,6 +100,11 @@ export interface GoalRecord {
   privateNotes: string | null;
   passesRemaining: number;
 }
+
+export type VeiledGoalDTO = Pick<
+  GoalRecord,
+  "id" | "groupMemberId" | "isAnchor" | "title"
+>;
 
 export interface PublicGoalDTO {
   id: string;
@@ -119,180 +146,120 @@ function hasCurrentMembership(membership: ActorMembership | null): boolean {
   );
 }
 
-function isSameGroup(
-  membership: ActorMembership,
-  resource?: AuthorizationResource,
-): boolean {
-  if (!resource?.groupId) {
-    return true;
-  }
-  return membership.groupId === resource.groupId;
-}
-
-function isOwnMemberResource(
-  membership: ActorMembership,
-  resource?: AuthorizationResource,
-): boolean {
-  return (
-    Boolean(resource?.ownerMemberId) &&
-    resource?.ownerMemberId === membership.id
-  );
-}
-
 export function can(
   actor: Actor,
-  feature: AuthorizationFeature,
-  resource?: AuthorizationResource,
+  ...[feature, resource]: AuthorizationRequest
 ): boolean {
-  if (!actor.user) {
-    return false;
-  }
-
+  if (!actor.user) return false;
   const membership = actor.membership;
-
   switch (feature) {
     case "read:self":
     case "update:self":
       return true;
-
     case "create:group":
     case "accept:invite":
       return !hasCurrentMembership(membership);
+  }
 
+  if (
+    !membership ||
+    !resource?.groupId ||
+    membership.groupId !== resource.groupId
+  ) {
+    return false;
+  }
+
+  // A former member still owns their letter after leaving the group.
+  if (feature === "read:letter") {
+    return (
+      resource.ownerMemberId === membership.id &&
+      !!resource.groupEndsAt &&
+      (resource.now ?? new Date()).getTime() >= resource.groupEndsAt.getTime()
+    );
+  }
+  if (!hasCurrentMembership(membership)) return false;
+
+  const active = membership.status === "active";
+  switch (feature) {
     case "complete:onboarding":
-      return (
-        membership !== null &&
-        membership.status === "preparing" &&
-        isSameGroup(membership, resource)
-      );
-
+      return membership.status === "preparing";
     case "start:group":
-      return (
-        hasCurrentMembership(membership) &&
-        membership!.role === "owner" &&
-        isSameGroup(membership!, resource) &&
-        resource?.groupStatus === "draft"
-      );
-
+      return membership.role === "owner" && resource.groupStatus === "draft";
     case "rotate:invite_code":
       return (
-        hasCurrentMembership(membership) &&
-        membership!.role === "owner" &&
-        isSameGroup(membership!, resource) &&
-        (resource?.groupStatus === "draft" ||
-          resource?.groupStatus === "active")
+        membership.role === "owner" &&
+        (resource.groupStatus === "draft" || resource.groupStatus === "active")
       );
-
     case "leave:group":
-      return (
-        hasCurrentMembership(membership) && isSameGroup(membership!, resource)
-      );
-
+    case "create:goal":
+      return true;
     case "read:group":
     case "read:mural":
-      return (
-        membership !== null &&
-        membership.status === "active" &&
-        isSameGroup(membership, resource)
-      );
-
-    case "create:goal":
-      return (
-        hasCurrentMembership(membership) && isSameGroup(membership!, resource)
-      );
-
+      return active;
     case "create:checkin":
-      return (
-        membership !== null &&
-        membership.status === "active" &&
-        isSameGroup(membership, resource) &&
-        (resource?.cyclePhase === undefined ||
-          resource.cyclePhase === "open" ||
-          resource.cyclePhase === "grace")
-      );
-
     case "edit:checkin":
       return (
-        membership !== null &&
-        membership.status === "active" &&
-        isSameGroup(membership, resource) &&
-        isOwnMemberResource(membership, resource) &&
-        (resource?.cyclePhase === "open" || resource?.cyclePhase === "grace")
+        active &&
+        membership.firstEligibleCycleNumber !== null &&
+        Number.isInteger(resource.cycleNumber) &&
+        resource.cycleNumber >= membership.firstEligibleCycleNumber &&
+        (resource.cyclePhase === "open" || resource.cyclePhase === "grace") &&
+        (feature === "create:checkin" ||
+          resource.ownerMemberId === membership.id)
       );
-
-    case "read:peer_checkin": {
-      if (
-        membership === null ||
-        membership.status !== "active" ||
-        !isSameGroup(membership, resource)
-      ) {
+    case "read:peer_checkin":
+    case "read:peer_entry":
+      if (!active || !resource.ownerMemberId) return false;
+      if (resource.cyclePhase === "closed") return true;
+      if (resource.cyclePhase !== "open" && resource.cyclePhase !== "grace")
         return false;
-      }
-
-      if (isOwnMemberResource(membership, resource)) {
-        return true;
-      }
-
-      if (resource?.cyclePhase === "closed") {
-        return true;
-      }
-
-      if (resource?.viewerSubmittedCheckIn === true) {
-        return true;
-      }
-
       return (
-        resource?.entryStatus === "stuck" &&
-        resource?.entryRequestedHelp === true
+        resource.ownerMemberId === membership.id ||
+        resource.viewerSubmittedCheckIn === true ||
+        (feature === "read:peer_entry" &&
+          resource.entryStatus === "stuck" &&
+          resource.entryRequestedHelp === true)
       );
-    }
-
     case "update:goal":
     case "read:goal_private_notes":
     case "edit:hope_note":
-      return (
-        hasCurrentMembership(membership) &&
-        isSameGroup(membership!, resource) &&
-        isOwnMemberResource(membership!, resource)
-      );
-
-    case "read:letter": {
-      if (
-        membership === null ||
-        !isSameGroup(membership, resource) ||
-        !isOwnMemberResource(membership, resource) ||
-        !resource?.groupEndsAt
-      ) {
-        return false;
-      }
-
-      const now = resource.now ?? new Date();
-      return now.getTime() >= resource.groupEndsAt.getTime();
-    }
+      return resource.ownerMemberId === membership.id;
   }
 }
 
 export function assertCan(
   actor: Actor,
-  feature: AuthorizationFeature,
-  resource?: AuthorizationResource,
+  ...request: AuthorizationRequest
 ): void {
-  if (!actor.user) {
-    throw new UnauthorizedError();
-  }
-
-  if (!can(actor, feature, resource)) {
-    throw new ForbiddenError();
-  }
+  if (!actor.user) throw new UnauthorizedError();
+  if (!can(actor, ...request)) throw new ForbiddenError();
 }
 
 export function filterGoalOutput(
   actor: Actor,
   goal: GoalRecord,
-): OwnerGoalDTO | PublicGoalDTO {
+  cycle?: Pick<PeerResource, "cyclePhase" | "viewerSubmittedCheckIn">,
+): OwnerGoalDTO | PublicGoalDTO | VeiledGoalDTO {
   const isOwner = can(actor, "read:goal_private_notes", {
+    groupId: goal.groupId,
     ownerMemberId: goal.groupMemberId,
   });
+  if (!isOwner) {
+    assertCan(actor, "read:group", { groupId: goal.groupId });
+    const unlocked =
+      cycle?.cyclePhase === "scheduled" ||
+      cycle?.cyclePhase === "closed" ||
+      ((cycle?.cyclePhase === "open" || cycle?.cyclePhase === "grace") &&
+        cycle.viewerSubmittedCheckIn === true);
+    if (!unlocked) {
+      return {
+        id: goal.id,
+        groupMemberId: goal.groupMemberId,
+        isAnchor: goal.isAnchor,
+        title: goal.title,
+      };
+    }
+  }
 
   const base: PublicGoalDTO = {
     id: goal.id,

@@ -1,3 +1,4 @@
+import { confirmToken, requestToken } from "@/tests/helpers/auth";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { queryTestDatabase } from "@/tests/helpers/database";
 import {
@@ -51,6 +52,7 @@ describe("GET /api/v1/user", () => {
     const linkResponse = await fetch(`${server!.baseUrl}/api/v1/magic-links`, {
       method: "POST",
       headers: {
+        Origin: server!.baseUrl,
         "Content-Type": "application/json",
         "X-Forwarded-For": "203.0.113.50",
       },
@@ -64,7 +66,7 @@ describe("GET /api/v1/user", () => {
 
     const sessionResponse = await fetch(`${server!.baseUrl}/api/v1/sessions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { Origin: server!.baseUrl, "Content-Type": "application/json" },
       body: JSON.stringify({ token }),
     });
     expect(sessionResponse.status).toBe(201);
@@ -96,5 +98,33 @@ describe("GET /api/v1/user", () => {
     expect(renewedExpiry).toBeGreaterThan(
       previousExpiry + 20 * 24 * 60 * 60 * 1000,
     );
+  });
+
+  it("does not renew a fresh session and never revives an expired one", async () => {
+    const { baseUrl } = server!;
+    const session = await confirmToken(
+      baseUrl,
+      await requestToken(baseUrl, "expiry@example.com"),
+    );
+    expect(session.status).toBe(201);
+    const cookie = session.headers.get("set-cookie")!.split(";")[0];
+    const getUser = () =>
+      fetch(baseUrl + "/api/v1/user", { headers: { Cookie: cookie } });
+    const expiry = async () =>
+      (await queryTestDatabase("SELECT expires_at FROM sessions")).rows;
+    const fresh = await expiry();
+    const ok = await getUser();
+    expect(ok.status).toBe(200);
+    expect(ok.headers.has("set-cookie")).toBe(false);
+    expect(await expiry()).toEqual(fresh);
+
+    await queryTestDatabase(
+      "UPDATE sessions SET expires_at=NOW() - INTERVAL '1 second'",
+    );
+    const expired = await expiry();
+    const denied = await getUser();
+    expect(denied.status).toBe(401);
+    expect(denied.headers.has("set-cookie")).toBe(false);
+    expect(await expiry()).toEqual(expired);
   });
 });

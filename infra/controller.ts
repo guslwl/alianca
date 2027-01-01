@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ZodError, type ZodType } from "zod";
 import {
   AppError,
+  ForbiddenError,
   InternalServerError,
   TooManyRequestsError,
   ValidationError,
@@ -36,6 +37,14 @@ export async function parseJsonBody<T>(
   request: Request,
   schema: ZodType<T>,
 ): Promise<T> {
+  const mediaType = request.headers.get("content-type")?.split(";")[0].trim();
+  if (mediaType?.toLowerCase() !== "application/json") {
+    throw new ValidationError({
+      message: "Envie os dados em formato JSON.",
+      statusCode: 415,
+    });
+  }
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();
@@ -120,6 +129,17 @@ export function withErrorHandling<TContext = unknown>(
 ): (request: NextRequest, context: TContext) => Promise<NextResponse> {
   return async (request: NextRequest, context: TContext) => {
     try {
+      if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+        const appUrl = process.env.APP_URL?.trim();
+        if (
+          !appUrl ||
+          request.headers.get("origin") !== new URL(appUrl).origin
+        ) {
+          throw new ForbiddenError({
+            message: "Origem da solicitação inválida.",
+          });
+        }
+      }
       return await handler(request, context);
     } catch (error) {
       return onErrorHandler(error);

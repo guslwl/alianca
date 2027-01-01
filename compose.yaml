@@ -3,8 +3,10 @@ services:
     image: postgres:19.0-alpine
     env_file:
       - .env.development
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-local_db}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql
     healthcheck:
@@ -17,8 +19,8 @@ services:
   mailpit:
     image: axllent/mailpit:latest
     ports:
-      - "${EMAIL_SMTP_PORT:-1025}:1025"
-      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${EMAIL_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 5s

@@ -60,7 +60,7 @@ CREATE TABLE magic_links (
   id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email       TEXT NOT NULL CHECK (email = lower(trim(email))),
   token_hash  TEXT NOT NULL UNIQUE,                 -- SHA-256 do token de 32 bytes
-  redirect_to TEXT,                                 -- validado como caminho relativo /^\/(?!\/)/
+  redirect_to TEXT,                                 -- caminho interno normalizado e validado na emissão e no consumo
   expires_at  TIMESTAMPTZ NOT NULL,                 -- expira em 15 minutos
   used_at     TIMESTAMPTZ,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -298,8 +298,10 @@ CREATE INDEX idx_outbox_pending ON notification_outbox (next_retry_at)
 
 Fluxo desenhado para baixo atrito no celular, sem senhas e imune a scanners de e-mail (como Outlook Safe Links) que disparam `GET` automático e invalidariam tokens antes do clique humano:
 
+As mutações de autenticação exigem `Origin` igual à origem de `APP_URL` (403 se ausente ou divergente). O controller exige `Content-Type: application/json` nos endpoints com corpo JSON (415 para outro formato).
+
 1. **`POST /api/v1/magic-links`**:
-   - Valida `{ email, redirect_to? }` com `zod` (`email` normalizado via `lower(trim(email))`; `redirect_to` aceito somente se casar com `/^\/(?!\/)/`, bloqueando _open redirect_).
+   - Valida `{ email, redirect_to? }` com `zod` (`email` normalizado via `lower(trim(email))`; `redirect_to` interno de até 500 caracteres, validado contra a origem de `APP_URL` após normalização, sem caracteres de controle, barras invertidas ou prefixo `//`).
    - Consome cota atômica em `models/rate-limit.ts` (por IP e por e-mail na tabela `rate_limits`); excedendo o limite, retorna `429`.
    - Gera token criptográfico de 32 bytes (`node:crypto`), persiste **somente o hash SHA-256** em `magic_links` (`expires_at = NOW() + INTERVAL '15 minutes'`) e envia `${APP_URL}/auth/verify?token=<raw>` via `infra/email.ts`.
    - Responde sempre `202` com mensagem genérica, evitando enumeração de contas.
@@ -317,6 +319,7 @@ Fluxo desenhado para baixo atrito no celular, sem senhas e imune a scanners de e
    - `GET /api/v1/user` valida o cookie via `session.findOneValidByToken()` (com renovação deslizante barata apenas quando faltar `< 15 dias`), carrega o `Actor` e responde `200` (ou `401`).
 5. **Infra de E-mail Real para Dev e Testes E2E (`infra/email.ts`)**:
    - Em **dev/test**, envia via SMTP para o **Mailpit** rodando no Docker (`compose.yaml`, SMTP `:1025`, Web UI + REST API `:8025`). Os testes E2E no Vitest leem o e-mail real via `GET /api/v1/messages` do Mailpit (zero mocks).
+   - `npm test` cria um projeto Compose por execução, com banco, volume, Mailpit e portas locais exclusivos. O runner remove somente esse projeto ao terminar. Os helpers recusam a configuração de desenvolvimento.
    - Em **produção**, troca apenas o transporte para **Resend** com `Idempotency-Key`.
 
 ### 3.2 Camada de Autorização (`models/authorization.ts`)
@@ -325,13 +328,15 @@ No Next.js 16, `proxy.ts` atua apenas como conveniência de UX (redirects otimis
 
 Como RBAC puro (`owner`/`member`) não cobre as regras do Aliança, a autorização usa um **`Actor`** (`{ user, membership }` ou anônimo `{ user: null, membership: null }`) em dois pilares:
 
-1. **Políticas explícitas (`can(actor, feature, resource?)` / `assertCan(...)`):**
+1. **Políticas explícitas (`can(actor, feature, resource)` / `assertCan(...)`):**
    - **Identidade:** `create:group` e `accept:invite` exigem usuário autenticado sem vínculo `preparing | active` em outro grupo.
+   - **Contexto:** cada recurso de grupo exige `groupId` do vínculo. Criar e editar check-ins exige ciclo elegível e fase aberta ou em prorrogação. A exceção de ajuda permite `read:peer_entry` somente para a entrada solicitada e não concede `read:peer_checkin`.
    - **Estado no grupo:** `read:mural`, `create:checkin` e `read:group` exigem `membership.status === 'active'` (membro `preparing` fica restrito ao onboarding e **não** acessa mural, metas de terceiros nem pedidos de ajuda).
    - **Papel (`owner`):** `start:group` e `rotate:invite_code` exigem `membership.role === 'owner'`.
    - **Posse e tempo:** `update:goal`, `read:goal_private_notes` e `edit:hope_note` exigem `resource.group_member_id === actor.membership.id`; `read:letter` exige posse **e** `now >= group.ends_at`; `edit:checkin` exige posse **e** `phase ∈ {'open', 'grace'}`.
 2. **Projeção explícita na saída (SQL + DTO — Anti-Vazamento):**
    - **Nunca usar `SELECT *`** em queries que alimentam rotas ou Client Components.
+   - `filterGoalOutput` admite o autor ou um membro ativo do mesmo grupo. Para colegas, devolve somente identificação e título (`VeiledGoalDTO`) se faltar contexto do ciclo ou se o check-in estiver pendente na janela ou na prorrogação.
    - DTOs separados (`OwnerGoalDTO` vs. `PublicGoalDTO`, `MuralVeiledDTO` vs. `MuralFullDTO`) garantem que `private_notes`, `hope_note`, `letter_content` (antes de `ends_at`) e `why_context` (quando `why_is_public = false`) sequer saiam da query SQL quando o `actor` não tem permissão.
 
 ### 3.3 Estado do Ciclo Derivado de `NOW()` (Zero atraso na abertura)

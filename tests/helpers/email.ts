@@ -1,6 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
-import { parseEnv } from "node:util";
+import { getTestEnvironment } from "@/tests/helpers/environment";
 
 interface MailpitListResponse {
   messages: Array<{
@@ -26,22 +24,13 @@ export interface CapturedEmail {
   html: string;
 }
 
-function getMailpitApiUrl(): string {
-  const envFilePath = path.resolve(process.cwd(), ".env.development");
-  const fileEnv = fs.existsSync(envFilePath)
-    ? parseEnv(fs.readFileSync(envFilePath, "utf8"))
-    : {};
-  const env = { ...fileEnv, ...process.env };
-  return (env.MAILPIT_API_URL?.trim() || "http://127.0.0.1:8025").replace(
-    /\/$/,
-    "",
-  );
-}
-
 export async function clearMailbox(): Promise<void> {
-  const response = await fetch(`${getMailpitApiUrl()}/api/v1/messages`, {
-    method: "DELETE",
-  });
+  const response = await fetch(
+    `${getTestEnvironment().mailpitUrl}/api/v1/messages`,
+    {
+      method: "DELETE",
+    },
+  );
   await response.body?.cancel();
   if (!response.ok) {
     throw new Error(`Failed to clear Mailpit inbox (HTTP ${response.status}).`);
@@ -49,7 +38,7 @@ export async function clearMailbox(): Promise<void> {
 }
 
 export async function getLatestEmail(): Promise<CapturedEmail | null> {
-  const apiUrl = getMailpitApiUrl();
+  const apiUrl = getTestEnvironment().mailpitUrl;
   const listResponse = await fetch(`${apiUrl}/api/v1/messages`);
   if (!listResponse.ok) {
     throw new Error(

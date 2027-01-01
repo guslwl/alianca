@@ -38,18 +38,23 @@ export function validateRedirectTo(
     return null;
   }
 
+  const base = new URL(getAppBaseUrl());
+  const target = trimmed.length <= 500 ? URL.parse(trimmed, base) : null;
   if (
-    trimmed.length > 500 ||
-    !/^\/(?!\/)/.test(trimmed) ||
-    /[\r\n\\]/.test(trimmed)
+    trimmed.startsWith("/") &&
+    !trimmed.startsWith("//") &&
+    !/[\p{Cc}\\]/u.test(redirectTo) &&
+    target?.origin === base.origin &&
+    !target.pathname.startsWith("//")
   ) {
-    throw new ValidationError({
-      message: "O destino de redirecionamento informado é inválido.",
-      action: "Informe um caminho interno começando com '/'.",
-    });
+    const path = target.pathname + target.search + target.hash;
+    if (path.length <= 500) return path;
   }
 
-  return trimmed;
+  throw new ValidationError({
+    message: "O destino de redirecionamento informado é inválido.",
+    action: "Informe um caminho interno começando com '/'.",
+  });
 }
 
 function getAppBaseUrl(): string {
@@ -148,7 +153,7 @@ export async function consume(
   return {
     id: row.id,
     email: row.email,
-    redirectTo: row.redirect_to,
+    redirectTo: validateRedirectTo(row.redirect_to),
   };
 }
 

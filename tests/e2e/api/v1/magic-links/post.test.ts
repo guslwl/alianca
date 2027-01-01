@@ -40,7 +40,10 @@ describe("POST /api/v1/magic-links", () => {
       `${server!.baseUrl}/api/v1/magic-links`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Origin: server!.baseUrl,
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({ email: "not-an-email" }),
       },
     );
@@ -50,7 +53,10 @@ describe("POST /api/v1/magic-links", () => {
       `${server!.baseUrl}/api/v1/magic-links`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Origin: server!.baseUrl,
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({
           email: "ana@example.com",
           redirect_to: "https://evil.example.com",
@@ -63,7 +69,10 @@ describe("POST /api/v1/magic-links", () => {
       `${server!.baseUrl}/api/v1/magic-links`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Origin: server!.baseUrl,
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({
           email: "ana@example.com",
           redirect_to: "//evil.example.com",
@@ -77,6 +86,7 @@ describe("POST /api/v1/magic-links", () => {
     const response = await fetch(`${server!.baseUrl}/api/v1/magic-links`, {
       method: "POST",
       headers: {
+        Origin: server!.baseUrl,
         "Content-Type": "application/json",
         "X-Forwarded-For": "198.51.100.10",
       },
@@ -120,6 +130,7 @@ describe("POST /api/v1/magic-links", () => {
       const okResponse = await fetch(`${server!.baseUrl}/api/v1/magic-links`, {
         method: "POST",
         headers: {
+          Origin: server!.baseUrl,
           "Content-Type": "application/json",
           "X-Forwarded-For": `198.51.100.${20 + attempt}`,
         },
@@ -134,6 +145,7 @@ describe("POST /api/v1/magic-links", () => {
       {
         method: "POST",
         headers: {
+          Origin: server!.baseUrl,
           "Content-Type": "application/json",
           "X-Forwarded-For": "198.51.100.99",
         },
@@ -146,4 +158,57 @@ describe("POST /api/v1/magic-links", () => {
       0,
     );
   });
+
+  it("rejects ambiguous redirects and foreign origins before storing a token", async () => {
+    const { baseUrl } = server!;
+    const post = (redirect_to: string, origin = baseUrl) =>
+      fetch(baseUrl + "/api/v1/magic-links", {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "redirect@example.com", redirect_to }),
+      });
+    for (const path of [
+      "/\t/other.example",
+      "/\\other.example",
+      "/a/..//other.example",
+      "/path\u0000name",
+      "/a/%2e%2e//other.example",
+    ]) {
+      expect((await post(path)).status).toBe(400);
+    }
+    expect((await post("/", "https://other.example")).status).toBe(403);
+    expect(
+      (await queryTestDatabase("SELECT id FROM magic_links")).rowCount,
+    ).toBe(0);
+    expect(await getLatestEmail()).toBeNull();
+    expect((await post("/login/../mural?q=1#today")).status).toBe(202);
+    expect(
+      (await queryTestDatabase("SELECT redirect_to FROM magic_links")).rows,
+    ).toEqual([{ redirect_to: "/mural?q=1#today" }]);
+  });
+
+  it("enforces the IP quota across distinct recipients", async () => {
+    const { baseUrl } = server!;
+    const request = (i: number) =>
+      fetch(baseUrl + "/api/v1/magic-links", {
+        method: "POST",
+        headers: {
+          Origin: baseUrl,
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "198.51.100.77",
+        },
+        body: JSON.stringify({ email: "recipient" + i + "@example.com" }),
+      });
+    for (let i = 0; i < 15; i++) {
+      const response = await request(i);
+      await response.body?.cancel();
+      expect(response.status).toBe(202);
+    }
+    const blocked = await request(15);
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(
+      (await queryTestDatabase("SELECT id FROM magic_links")).rowCount,
+    ).toBe(15);
+  }, 30_000);
 });
