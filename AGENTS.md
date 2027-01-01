@@ -47,6 +47,7 @@ Read these durable specifications before designing or implementing features:
 - **Imports**: Use the `@/*` path alias for internal modules where helpful for clarity.
 - **Minimalism**: Avoid adding new dependencies, tooling, or styling frameworks unless explicitly requested or justified by the task.
 - **E2E Testing for Routes**: Every route (page or API Route Handler) must have an E2E test under `tests/` that exercises the real Next.js server (via `tests/helpers/server.ts`) and the real PostgreSQL database—do not mock the server or database.
+- **Forward-Only Migrations (UP Only)**: Store migrations in `infra/migrations/` and write **UP** migrations only—never write **DOWN** migrations (`-- Down Migration` or `down` exports). Revert or evolve schema changes with a new forward migration.
 - **Ignored Files**: Never commit generated artifacts or secrets (`.next/`, `out/`, `node_modules/`, `next-env.d.ts`, `*.tsbuildinfo`, or `.env*` files other than `.env.development`, which holds non-secret local development defaults).
 
 ## Interface Copy & UI Hygiene (`unslop-ui`)

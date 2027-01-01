@@ -73,7 +73,7 @@ describe("POST /api/v1/migrations", () => {
   it("runs pending migrations on first POST (201) and is idempotent on second POST (200)", async () => {
     fs.writeFileSync(
       TEST_MIGRATION_FILE,
-      `-- Up Migration\nCREATE TABLE ${TEST_TABLE_NAME} (id INTEGER PRIMARY KEY);\n-- Down Migration\nDROP TABLE ${TEST_TABLE_NAME};\n`,
+      `-- Up Migration\nCREATE TABLE ${TEST_TABLE_NAME} (id INTEGER PRIMARY KEY);\n`,
       "utf8",
     );
 

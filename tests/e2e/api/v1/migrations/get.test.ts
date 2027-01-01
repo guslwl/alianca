@@ -71,7 +71,7 @@ describe("GET /api/v1/migrations", () => {
   it("lists pending migrations without executing them", async () => {
     fs.writeFileSync(
       TEST_MIGRATION_FILE,
-      `-- Up Migration\nCREATE TABLE ${TEST_TABLE_NAME} (id INTEGER PRIMARY KEY);\n-- Down Migration\nDROP TABLE ${TEST_TABLE_NAME};\n`,
+      `-- Up Migration\nCREATE TABLE ${TEST_TABLE_NAME} (id INTEGER PRIMARY KEY);\n`,
       "utf8",
     );
 
