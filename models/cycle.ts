@@ -82,7 +82,9 @@ export async function scheduleNextCycle(
               g.timezone, g.window_start_hour, g.ends_at
        FROM check_in_cycles c
        JOIN groups g ON g.id = c.group_id
-       WHERE c.group_id = $1 AND g.status = 'active'
+       WHERE c.group_id = $1
+         AND g.status = 'active'
+         AND g.ends_at > statement_timestamp()
        ORDER BY c.cycle_number DESC
        LIMIT 1
      ),

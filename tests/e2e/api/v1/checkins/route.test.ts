@@ -35,7 +35,7 @@ describe("Cycles, check-ins, mural, reactions, and comments APIs", () => {
   beforeEach(async () => {
     await clearMailbox();
     await queryTestDatabase(
-      "DELETE FROM groups; DELETE FROM users; DELETE FROM magic_links; DELETE FROM rate_limits;",
+      "DELETE FROM notification_outbox; DELETE FROM cron_locks; DELETE FROM groups; DELETE FROM users; DELETE FROM magic_links; DELETE FROM rate_limits;",
     );
   });
 

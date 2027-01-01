@@ -80,6 +80,7 @@ try {
     VERCEL: "0",
     RESEND_API_KEY: "",
     MIGRATIONS_SECRET: randomBytes(32).toString("hex"),
+    CRON_SECRET: randomBytes(32).toString("hex"),
     TEST_RUN_ID: runId,
     TEST_BASE_URL: baseUrl,
     APP_URL: baseUrl,
@@ -98,7 +99,12 @@ try {
       {
         name: "unconfigured",
         command: "next start -H " + HOST + " -p " + unconfiguredPort,
-        env: { ...env, APP_URL: unconfiguredUrl, MIGRATIONS_SECRET: "" },
+        env: {
+          ...env,
+          APP_URL: unconfiguredUrl,
+          MIGRATIONS_SECRET: "",
+          CRON_SECRET: "",
+        },
       },
       {
         name: "tests",
