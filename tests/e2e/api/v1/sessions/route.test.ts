@@ -1,3 +1,4 @@
+import { migrateTestDatabase } from "@/tests/helpers/migrations";
 import { confirmToken, requestToken } from "@/tests/helpers/auth";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { queryTestDatabase } from "@/tests/helpers/database";
@@ -24,10 +25,7 @@ describe("POST and DELETE /api/v1/sessions", () => {
 
   beforeAll(async () => {
     server = await startTestServer();
-    const response = await fetch(`${server.baseUrl}/api/v1/migrations`, {
-      method: "POST",
-    });
-    await response.body?.cancel();
+    await migrateTestDatabase(server.baseUrl);
   }, TEST_SERVER_HOOK_TIMEOUT_MS);
 
   beforeEach(async () => {

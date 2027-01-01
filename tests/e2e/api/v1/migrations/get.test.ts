@@ -1,3 +1,7 @@
+import {
+  fetchMigrations,
+  migrateTestDatabase,
+} from "@/tests/helpers/migrations";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -28,10 +32,7 @@ describe("GET /api/v1/migrations", () => {
 
   beforeAll(async () => {
     server = await startTestServer();
-    const response = await fetch(`${server.baseUrl}/api/v1/migrations`, {
-      method: "POST",
-    });
-    await response.body?.cancel();
+    await migrateTestDatabase(server.baseUrl);
   }, TEST_SERVER_HOOK_TIMEOUT_MS);
 
   afterEach(async () => {
@@ -58,10 +59,25 @@ describe("GET /api/v1/migrations", () => {
     }
   });
 
+  it.each(["", "Basic invalid", "Bearer wrong", "Bearer " + "x".repeat(64)])(
+    "rejects invalid authorization (%s)",
+    async (authorization) => {
+      const response = await fetch(`${server!.baseUrl}/api/v1/migrations`, {
+        method: "GET",
+        headers: authorization ? { authorization } : {},
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toBe("Bearer");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(await response.json()).toEqual({ error: "Unauthorized." });
+    },
+  );
+
   it("returns 200 with an empty array when there are no pending migrations", async () => {
-    const response = await fetch(`${server!.baseUrl}/api/v1/migrations`);
+    const response = await fetchMigrations(server!.baseUrl, "GET");
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
     expect(response.headers.get("content-type")).toContain("application/json");
 
     const body = (await response.json()) as MigrationResponseItem[];
@@ -75,7 +91,7 @@ describe("GET /api/v1/migrations", () => {
       "utf8",
     );
 
-    const response = await fetch(`${server!.baseUrl}/api/v1/migrations`);
+    const response = await fetchMigrations(server!.baseUrl, "GET");
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/json");
@@ -97,7 +113,7 @@ describe("GET /api/v1/migrations", () => {
   });
 
   it("closes database connections between requests without leaking", async () => {
-    const response = await fetch(`${server!.baseUrl}/api/v1/migrations`);
+    const response = await fetchMigrations(server!.baseUrl, "GET");
     await response.body?.cancel();
     expect(response.status).toBe(200);
 
