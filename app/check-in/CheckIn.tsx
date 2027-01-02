@@ -14,25 +14,7 @@ import {
   type Goal,
 } from "./answers";
 
-export function LocalTime({
-  date,
-  dayOnly = false,
-}: {
-  date: Date;
-  dayOnly?: boolean;
-}) {
-  const hydrated = useHydrated();
-  return (
-    <time dateTime={date.toISOString()}>
-      {date.toLocaleString("pt-BR", {
-        dateStyle: "long",
-        timeStyle: dayOnly ? undefined : "short",
-        timeZone: hydrated ? undefined : "UTC",
-      })}
-      {!hydrated && !dayOnly ? " UTC" : ""}
-    </time>
-  );
-}
+import { LocalTime } from "@/app/components/LocalTime";
 
 function Reminder({ groupId }: { groupId: string }) {
   const [note, setNote] = useState<string | null>(null);

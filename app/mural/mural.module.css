@@ -1,0 +1,95 @@
+.card,
+.help {
+  min-width: 0;
+  padding: 20px 0 4px;
+  border-top: 1px solid var(--line);
+}
+.help {
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+.byline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.card p,
+.help p {
+  margin-top: 10px;
+  white-space: pre-wrap;
+}
+.entry p,
+.comment p {
+  color: var(--ink);
+}
+.entry h2 {
+  margin-bottom: 6px;
+}
+.entry ul {
+  padding-left: 20px;
+}
+.reactions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 12px;
+}
+.reactions button[aria-pressed] {
+  width: auto;
+  font-size: 0.875rem;
+  padding: 6px;
+}
+.reactions button[aria-pressed="true"] {
+  background: var(--subtle);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+article details.discussion {
+  padding: 0;
+  border: 0;
+}
+.discussion summary {
+  min-height: 44px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.discussion summary span {
+  grid-column: 1;
+  color: var(--muted);
+  font-weight: 400;
+}
+.comment {
+  padding: 12px 0;
+}
+.discussion form.reply {
+  border: 0;
+  padding: 0;
+  margin-top: 10px;
+}
+.pending {
+  border-top: 1px solid var(--line);
+}
+.pending p {
+  margin: 8px 0;
+}
+a.history {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.history span {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.875rem;
+}

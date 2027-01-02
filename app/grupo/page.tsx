@@ -151,9 +151,14 @@ async function content(
           : `${members.length} de 8 vagas ocupadas`}
       </p>
       {!draft && (
-        <Link href="/check-in" prefetch={false}>
-          Meu check-in
-        </Link>
+        <nav className={styles.numbers} aria-label="Quinzena">
+          <Link href="/mural" prefetch={false}>
+            Mural
+          </Link>
+          <Link href="/check-in" prefetch={false}>
+            Meu check-in
+          </Link>
+        </nav>
       )}
       <ul className={styles.people}>
         {members.map((m) => {

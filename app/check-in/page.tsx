@@ -5,7 +5,8 @@ import { Brand } from "@/app/components/Brand";
 import ui from "@/app/components/ui.module.css";
 import { listGroupCycles } from "@/models/cycle";
 import { getCheckInForm } from "@/models/checkin";
-import { CheckIn, LocalTime } from "./CheckIn";
+import { CheckIn } from "./CheckIn";
+import { LocalTime } from "@/app/components/LocalTime";
 import { labels } from "./answers";
 
 export const metadata = { title: "Meu check-in | Aliança" };
@@ -101,7 +102,9 @@ export default async function Page() {
       <div className={ui.content}>
         <header className={ui.header}>
           <Brand />
-          <Link href="/grupo">Grupo</Link>
+          <Link href="/mural" prefetch={false}>
+            Mural
+          </Link>
         </header>
         <div className={ui.stack}>
           <h1>Meu check-in</h1>
