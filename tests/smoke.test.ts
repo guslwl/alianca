@@ -19,7 +19,7 @@ describe("Next.js production server", () => {
     }
   });
 
-  it('returns 200 and renders "Em Construção" on the home page', async () => {
+  it("takes anonymous visitors to login", async () => {
     const response = await fetch(`${server!.baseUrl}/`);
     const html = await response.text();
     const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
@@ -29,7 +29,8 @@ describe("Next.js production server", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(visibleBody).toContain("Em Construção");
+    expect(response.url).toContain("/login");
+    expect(visibleBody).toContain("Entrar no Aliança");
   });
 
   it("returns 404 for a non-existent route", async () => {

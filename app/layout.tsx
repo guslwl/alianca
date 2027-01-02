@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
-import { Fraunces, Plus_Jakarta_Sans } from "next/font/google";
+import { Newsreader, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
-const fraunces = Fraunces({
+const newsreader = Newsreader({
   subsets: ["latin"],
   weight: ["400", "500", "600"],
-  variable: "--font-serif",
+  variable: "--newsreader",
   display: "swap",
 });
 
@@ -17,9 +17,8 @@ const plusJakartaSans = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "Aliança — Em Construção",
-  description:
-    "Estamos neste exato momento construindo a Alianca, um lugar para você e quem você se importa melhorarem juntos.",
+  title: "Aliança",
+  description: "Acompanhe metas com seu grupo a cada quinzena.",
 };
 
 export default function RootLayout({
@@ -30,7 +29,7 @@ export default function RootLayout({
   return (
     <html
       lang="pt-BR"
-      className={`${fraunces.variable} ${plusJakartaSans.variable}`}
+      className={`${newsreader.variable} ${plusJakartaSans.variable}`}
     >
       <body>{children}</body>
     </html>
