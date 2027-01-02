@@ -114,7 +114,10 @@ describe("Entrada e grupo", () => {
     ).toBe(200);
     const active = await page(bia);
     expect(active).toContain("Livros de Ana");
-    expect(active).toContain("Minhas metas");
+    expect(active).toContain('aria-label="Principal"');
+    for (const slug of ["metas", "mural", "grupo", "capsula"]) {
+      expect(active).toContain(`href="/${slug}"`);
+    }
     expect(active).not.toContain("Minha carta confidencial");
     expect(active).not.toContain("Respire fundo");
     expect(active).not.toContain("Lembrete secreto");

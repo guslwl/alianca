@@ -1,3 +1,4 @@
+import { Navigation } from "@/app/components/Navigation";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { readActor } from "@/app/readActor";
@@ -75,7 +76,9 @@ export default async function CapsulePage({
       <div className={ui.content}>
         <header className={ui.header}>
           <Brand />
-          <Link href="/grupo">Grupo</Link>
+          {actor.membership?.status !== "active" && (
+            <Link href="/grupo">Grupo</Link>
+          )}
         </header>
         <h1>Cápsula do tempo</h1>
         {group && capsule ? (
@@ -154,6 +157,7 @@ export default async function CapsulePage({
           </>
         )}
       </div>
+      {actor.membership?.status === "active" && <Navigation active="capsula" />}
     </main>
   );
 }

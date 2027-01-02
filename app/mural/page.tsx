@@ -1,3 +1,5 @@
+import { Navigation } from "@/app/components/Navigation";
+import { listGoalEvents } from "@/models/goal";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { readActor } from "@/app/readActor";
@@ -49,6 +51,7 @@ async function content({ quinzena, historico }: Params) {
     return (
       <>
         <div className={ui.heading}>
+          <Navigation active="mural" />
           <h1>Quinzenas</h1>
           <Link href="/mural">Voltar ao mural</Link>
         </div>
@@ -84,15 +87,14 @@ async function content({ quinzena, historico }: Params) {
         ) : (
           <p>O mural estará disponível quando o grupo começar.</p>
         )}
-        <Link href="/metas">Minhas metas</Link>
+        <Navigation active="mural" />
       </>
     );
   }
-  const { cycle, viewer, presence, check_ins } = await getCycleMural(
-    actor,
-    groupId,
-    selected.id,
-  );
+  const [{ cycle, viewer, presence, check_ins }, archives] = await Promise.all([
+    getCycleMural(actor, groupId, selected.id),
+    listGoalEvents(actor, groupId, selected.cycle_number),
+  ]);
   const closed = cycle.phase === "closed";
   const grace = cycle.phase === "grace";
   const readOnly =
@@ -154,6 +156,13 @@ async function content({ quinzena, historico }: Params) {
             Editar meu check-in
           </Link>
         )}
+        <Navigation active="mural" />
+        {archives.map((event) => (
+          <p key={event.id}>
+            <strong>{event.member_name ?? "Integrante"}</strong> arquivou a meta
+            “{event.title}” em <LocalTime date={event.created_at} dayOnly />.
+          </p>
+        ))}
         {cards.map((card) => (
           <Card
             key={card.id}
@@ -197,7 +206,6 @@ export default async function Page({
       <div className={ui.content}>
         <header className={ui.header}>
           <Brand />
-          <Link href="/grupo">Grupo</Link>
         </header>
         {await content(await searchParams)}
       </div>

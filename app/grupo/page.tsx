@@ -1,3 +1,5 @@
+import { Navigation } from "@/app/components/Navigation";
+import { GoalHistory } from "@/app/components/GoalHistory";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { readActor } from "../readActor";
@@ -6,7 +8,7 @@ import styles from "../components/ui.module.css";
 import { NotFoundError } from "@/infra/errors";
 import { getGroup, previewInvite, type Group } from "@/models/group";
 import { getOnboarding } from "@/models/onboarding";
-import { listGroupGoals } from "@/models/goal";
+import { listGroupGoals, listGoalEvents } from "@/models/goal";
 import type {
   AuthenticatedActor,
   ActorMembership,
@@ -129,9 +131,10 @@ async function content(
       </>
     );
   }
-  const [{ group, members }, { goals }] = await Promise.all([
+  const [{ group, members }, { goals }, events] = await Promise.all([
     getGroup(actor, groupId),
     listGroupGoals(actor, groupId),
+    listGoalEvents(actor, groupId, "group"),
   ]);
   const ready = members.filter((m) => m.status === "active").length;
   const draft = group.status === "draft";
@@ -143,7 +146,7 @@ async function content(
     <>
       <div className={styles.heading}>
         <h1>{group.name}</h1>
-        <Link href="/metas">Minhas metas</Link>
+        <Navigation active="grupo" />
       </div>
       <p>
         {draft
@@ -151,17 +154,19 @@ async function content(
           : `${members.length} de 8 vagas ocupadas`}
       </p>
       {!draft && (
-        <nav className={styles.numbers} aria-label="Quinzena">
-          <Link href="/mural" prefetch={false}>
-            Mural
-          </Link>
-          <Link href="/check-in" prefetch={false}>
-            Meu check-in
-          </Link>
-        </nav>
+        <Link href="/check-in" prefetch={false}>
+          Meu check-in
+        </Link>
       )}
       <ul className={styles.people}>
         {members.map((m) => {
+          const shared = goals.filter(
+            (g) =>
+              g.group_member_id === m.id &&
+              !g.veiled &&
+              ((g.why_is_public && g.why_context) ||
+                events.some((e) => e.goal_id === g.id)),
+          );
           const goal = anchors.find((g) => g.group_member_id === m.id);
           return (
             <li key={m.id}>
@@ -184,6 +189,25 @@ async function content(
                     )}
                   </>
                 )
+              )}
+              {shared.length > 0 && (
+                <details className={styles.publicGoals}>
+                  <summary>Motivos e histórico</summary>
+                  {shared.map(
+                    (g) =>
+                      !g.veiled && (
+                        <section key={g.id}>
+                          <h2>{g.title}</h2>
+                          {g.why_is_public && g.why_context && (
+                            <p>{g.why_context}</p>
+                          )}
+                          <GoalHistory
+                            events={events.filter((e) => e.goal_id === g.id)}
+                          />
+                        </section>
+                      ),
+                  )}
+                </details>
               )}
             </li>
           );
@@ -252,9 +276,15 @@ export default async function GroupPage({
       <div className={styles.content}>
         <header className={styles.header}>
           <Brand />
-          <Link href="/capsula" prefetch={false} className={styles.textButton}>
-            Cápsula
-          </Link>
+          {actor.membership?.status !== "active" && (
+            <Link
+              href="/capsula"
+              prefetch={false}
+              className={styles.textButton}
+            >
+              Cápsula
+            </Link>
+          )}
           <Action path="sessions" remove label="Sair da conta" />
         </header>
         <noscript>Ative o JavaScript para participar de um grupo.</noscript>

@@ -1,7 +1,9 @@
+import { Navigation } from "@/app/components/Navigation";
+import { GoalHistory } from "@/app/components/GoalHistory";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { readActor } from "@/app/readActor";
-import { getGoalsWithGroup } from "@/models/goal";
+import { getGoalsWithGroup, listGoalEvents } from "@/models/goal";
 import GoalForm from "./GoalForm";
 import styles from "../components/ui.module.css";
 
@@ -80,13 +82,20 @@ export default async function GoalsPage({
         </section>
       </main>
     );
-  const [{ group, goals, ended }, params] = await Promise.all([
+  const [{ group, goals, ended }, params, events] = await Promise.all([
     getGoalsWithGroup(actor, member.groupId, member.id),
     searchParams,
+    listGoalEvents(actor, member.groupId, "self"),
   ]);
   const active = goals.filter(
     (goal): goal is Goal => "private_notes" in goal && goal.status === "active",
   );
+  const past = goals.filter(
+    (goal): goal is Goal => "private_notes" in goal && goal.status !== "active",
+  );
+  const maxDate = group.ends_at.toLocaleDateString("sv-SE", {
+    timeZone: group.timezone,
+  });
   const canCreate = active.length < 5 && !ended;
   const hasAnchor = active.some((goal) => goal.is_anchor);
   const create = params.nova === "1" && canCreate;
@@ -115,9 +124,7 @@ export default async function GoalsPage({
             </svg>
           </Link>
           <Link href="/grupo">{group.name}</Link>
-          <Link href="/capsula" prefetch={false} className={styles.textButton}>
-            Cápsula
-          </Link>
+          <Navigation active="metas" />
           <span className={styles.avatar}>{initials}</span>
         </header>
         <div className={styles.heading}>
@@ -129,13 +136,7 @@ export default async function GoalsPage({
           )}
         </div>
         {create ? (
-          <GoalForm
-            groupId={group.id}
-            maxDate={group.ends_at.toLocaleDateString("sv-SE", {
-              timeZone: group.timezone,
-            })}
-            anchor={!hasAnchor}
-          />
+          <GoalForm groupId={group.id} maxDate={maxDate} anchor={!hasAnchor} />
         ) : (
           <>
             {ended ? (
@@ -166,11 +167,21 @@ export default async function GoalsPage({
                     ))}
                   </ol>
                 )}
+                <GoalHistory
+                  events={events.filter((e) => e.goal_id === goal.id)}
+                />
                 {!ended && (
                   <GoalForm
                     groupId={group.id}
                     goal={{
                       id: goal.id,
+                      title: goal.title,
+                      unit: goal.unit,
+                      maxDate,
+                      deadline: goal.deadline_at.toLocaleDateString("sv-SE", {
+                        timeZone: group.timezone,
+                      }),
+                      canEdit: !goal.is_anchor || group.status === "draft",
                       canArchive: !goal.is_anchor && active.length > 1,
                       canPromote: !hasAnchor,
                       why: goal.why_context,
@@ -181,6 +192,48 @@ export default async function GoalsPage({
                 )}
               </details>
             ))}
+            {past.length > 0 && (
+              <>
+                <h2>Concluídas e arquivadas</h2>
+                {past.map((goal) => (
+                  <details key={goal.id}>
+                    <summary>
+                      <span className={styles.title}>{goal.title}</span>
+                      <span className={styles.hint}>
+                        {goal.status === "completed"
+                          ? "Concluída"
+                          : "Arquivada"}
+                      </span>
+                    </summary>
+                    {goal.measurement_type === "numeric" ? (
+                      <p>
+                        {goal.current_value?.toLocaleString("pt-BR")} de{" "}
+                        {goal.target_value?.toLocaleString("pt-BR")} {goal.unit}
+                      </p>
+                    ) : (
+                      <ol>
+                        {goal.milestones.map((step) => (
+                          <li key={step.id}>
+                            {step.completed_at ? (
+                              <s>{step.title}</s>
+                            ) : (
+                              step.title
+                            )}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    {goal.why_context && <p>Motivo: {goal.why_context}</p>}
+                    {goal.private_notes && (
+                      <p>Notas pessoais: {goal.private_notes}</p>
+                    )}
+                    <GoalHistory
+                      events={events.filter((e) => e.goal_id === goal.id)}
+                    />
+                  </details>
+                ))}
+              </>
+            )}
           </>
         )}
       </div>

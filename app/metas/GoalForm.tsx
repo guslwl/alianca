@@ -10,6 +10,11 @@ type Props = { groupId: string } & (
   | {
       goal: {
         id: string;
+        title: string;
+        unit: string | null;
+        deadline: string;
+        maxDate: string;
+        canEdit: boolean;
         canArchive: boolean;
         canPromote: boolean;
         why: string | null;
@@ -52,6 +57,18 @@ export default function GoalForm(props: Props) {
           ? { is_anchor: true }
           : goal
             ? {
+                ...(goal.canEdit && input.title !== goal.title
+                  ? { title: input.title }
+                  : {}),
+                ...(goal.canEdit &&
+                goal.unit !== null &&
+                "unit" in input &&
+                input.unit !== goal.unit
+                  ? { unit: input.unit }
+                  : {}),
+                ...(goal.canEdit && input.deadline_at !== goal.deadline
+                  ? { deadline_at: input.deadline_at }
+                  : {}),
                 why_context: input.why_context ?? null,
                 why_is_public: input.why_is_public,
                 private_notes: input.private_notes ?? null,
@@ -97,13 +114,56 @@ export default function GoalForm(props: Props) {
       }}
     >
       <fieldset disabled={!hydrated || pending}>
-        <div className={styles.fields} hidden={!!action}>
+        <fieldset
+          className={styles.fields}
+          hidden={!!action}
+          disabled={!!action}
+        >
+          {goal?.canEdit && (
+            <>
+              <label>
+                Objetivo
+                <input
+                  required
+                  minLength={3}
+                  maxLength={140}
+                  name="title"
+                  defaultValue={goal.title}
+                />
+              </label>
+              {goal.unit !== null && (
+                <label>
+                  Unidade
+                  <input
+                    name="unit"
+                    maxLength={40}
+                    required
+                    defaultValue={goal.unit}
+                  />
+                </label>
+              )}
+              <label>
+                Prazo
+                <input
+                  type="date"
+                  name="deadline"
+                  required
+                  max={goal.maxDate}
+                  defaultValue={goal.deadline}
+                />
+              </label>
+              <p className={styles.hint}>
+                Mudanças no objetivo, na unidade ou no prazo ficam no histórico
+                do grupo.
+              </p>
+            </>
+          )}
           <GoalFields {...props} />{" "}
-        </div>
+        </fieldset>
         {action && (
           <p role="status">
             {action === "archive"
-              ? "Esta meta sairá dos próximos check-ins. Arquivar agora?"
+              ? "O grupo verá o arquivamento no mural. Arquivar esta meta?"
               : "Esta meta ficará em destaque e não poderá ser arquivada enquanto for a âncora."}
           </p>
         )}

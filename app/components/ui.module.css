@@ -35,7 +35,7 @@
 .content {
   max-width: 36rem;
   margin: auto;
-  padding: 24px 20px calc(48px + env(safe-area-inset-bottom));
+  padding: 24px 20px calc(110px + env(safe-area-inset-bottom));
 }
 .header,
 .heading,
@@ -361,4 +361,46 @@
 }
 .bottom .textButton {
   color: var(--danger);
+}
+.navigation {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 10;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 9rem));
+  justify-content: center;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+}
+.page .navigation a {
+  flex-direction: column;
+  gap: 4px;
+  min-height: 56px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.page .navigation a[aria-current] {
+  color: var(--accent);
+  background: var(--subtle);
+  border-radius: 12px;
+}
+.history {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+}
+.history li {
+  margin: 10px 0;
+}
+.page :is(input, textarea, select, button, summary, a) {
+  scroll-margin-bottom: 110px;
+}
+.page .publicGoals {
+  padding: 8px 0;
+  border: none;
+}
+.publicGoals summary {
+  color: var(--accent);
+  min-height: 44px;
 }

@@ -776,8 +776,74 @@ export function updateGoal(
         });
       }
 
+      // Only public, changed fields enter the log. This runs in the same
+      // transaction as the goal update and never serializes the goal DTO.
+      const date = (value: Date) =>
+        value.toLocaleDateString("pt-BR", { timeZone: group.timezone });
+      const changes = [
+        ["title", existing.title, updated.title],
+        ["unit", existing.unit, updated.unit],
+        ["deadline", date(existing.deadline_at), date(updated.deadline_at)],
+      ].filter(([, before, after]) => before !== after);
+      if (input.status === "archived") changes.push(["archive", null, null]);
+      if (changes.length) {
+        await client.query(
+          `INSERT INTO goal_events(goal_id,cycle_number,title,field,previous_value,new_value)
+           SELECT $1, COALESCE(
+             (SELECT min(cycle_number) FROM check_in_cycles WHERE group_id=$2 AND grace_ends_at>statement_timestamp()),
+             (SELECT max(cycle_number) FROM check_in_cycles WHERE group_id=$2), 1
+           ), $3, change.field, change.before_value, change.after_value
+           FROM unnest($4::text[], $5::text[], $6::text[]) AS change(field,before_value,after_value)`,
+          [
+            updated.id,
+            groupId,
+            updated.title,
+            ...[0, 1, 2].map((i) => changes.map((change) => change[i])),
+          ],
+        );
+      }
       const [goal] = await hydrateGoals(client, current, [updated]);
       return { goal };
     },
   );
+}
+
+export interface GoalEvent {
+  id: string;
+  goal_id: string;
+  member_name: string | null;
+  title: string;
+  field: "title" | "unit" | "deadline" | "archive";
+  previous_value: string | null;
+  new_value: string | null;
+  created_at: Date;
+}
+
+export function listGoalEvents(
+  actor: AuthenticatedActor,
+  groupId: string,
+  scope: "self" | "group" | number,
+) {
+  return withCurrentGroup(actor, groupId, "read", async (client, current) => {
+    assertCan(current, "read:group", { groupId });
+    const ownOnly =
+      scope === "self" ||
+      (await resolvePeerCycleProjection(client, groupId, current.membership.id))
+        .veiledForPeers;
+    const { rows } = await client.query<GoalEvent>(
+      `SELECT e.id,e.goal_id,e.title,e.field,e.previous_value,e.new_value,e.created_at,u.name AS member_name
+     FROM goal_events e JOIN goals g ON g.id=e.goal_id
+     JOIN group_members m ON m.id=g.group_member_id JOIN users u ON u.id=m.user_id
+     WHERE m.group_id=$1 AND (NOT $2::boolean OR m.id=$3)
+       AND (($4::int IS NULL AND m.status='active') OR (e.cycle_number=$4 AND e.field='archive'))
+     ORDER BY e.created_at DESC,e.field`,
+      [
+        groupId,
+        ownOnly,
+        current.membership.id,
+        typeof scope === "number" ? scope : null,
+      ],
+    );
+    return rows;
+  });
 }
