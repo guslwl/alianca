@@ -242,6 +242,9 @@ export default async function GroupPage({
       <div className={styles.content}>
         <header className={styles.header}>
           <Brand />
+          <Link href="/capsula" prefetch={false} className={styles.textButton}>
+            Cápsula
+          </Link>
           <Action path="sessions" remove label="Sair da conta" />
         </header>
         <noscript>Ative o JavaScript para participar de um grupo.</noscript>

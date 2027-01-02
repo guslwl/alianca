@@ -115,6 +115,9 @@ export default async function GoalsPage({
             </svg>
           </Link>
           <Link href="/grupo">{group.name}</Link>
+          <Link href="/capsula" prefetch={false} className={styles.textButton}>
+            Cápsula
+          </Link>
           <span className={styles.avatar}>{initials}</span>
         </header>
         <div className={styles.heading}>
