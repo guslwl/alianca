@@ -21,6 +21,8 @@ Todas as rotas usam o prefixo `/api/v1` e exigem o cookie de sessão. Envie `Ori
 
 ## Regras e privacidade
 
+- **Meta âncora**. Na v1.0, após o início do grupo, mudar `title`, `deadline_at` ou `unit` retorna `409`, inclusive no pedido de promoção de uma secundária. Reenviar os mesmos valores é permitido. Notas e visibilidade continuam editáveis.
+
 - **`private_notes`**: nunca sai da query SQL para terceiros, nem para o responsável pelo grupo.
 - **`why_context`**: só é retornado para colegas quando `why_is_public` é `true` e o mural/meta não está velado.
 - **Véu BeReal**: enquanto houver um ciclo em `open` ou `grace` sem envio do leitor (priorizado sobre eventuais ciclos futuros agendados), as metas de colegas retornam apenas `{ id, group_member_id, is_anchor, title, veiled: true }` e o mural retorna apenas cabeçalhos de presença + entradas `stuck` com `requested_help: true` + comentários criados como resposta àquele pedido de apoio (`is_help_reply`).

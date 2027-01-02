@@ -19,6 +19,7 @@ import { localDate, requiredText } from "@/models/validation";
 
 import { acceptsMembersSQL, fitsFirstWindowSQL } from "@/models/group-calendar";
 import { createFirstCycle } from "@/models/cycle";
+import { closeExpiredGroups } from "@/models/group-expiry";
 
 const timezones = new Set<string>([
   "UTC",
@@ -73,8 +74,19 @@ export function withCurrentGroup<T>(
   const groupLock = access === "write" ? "FOR UPDATE" : "FOR SHARE";
   const memberLock = access === "read" ? "FOR SHARE" : "FOR UPDATE";
   const member = actor.membership;
-  if (member?.groupId !== groupId) throw new ForbiddenError();
   return database.withTransaction(async (client) => {
+    if (member?.groupId !== groupId) {
+      // Access modes describe locks. Even comments and reactions use "read".
+      const ended = await client.query(
+        `SELECT 1 FROM group_members m JOIN groups g ON g.id = m.group_id
+           WHERE m.group_id = $1 AND m.user_id = $2 AND g.ends_at <= statement_timestamp()
+             AND m.left_at IS NULL AND m.status IN ('active', 'preparing', 'archived')`,
+        [groupId, actor.user.id],
+      );
+      if (ended.rowCount)
+        throw new ConflictError({ message: "O grupo já terminou." });
+      throw new ForbiddenError();
+    }
     const {
       rows: [group],
     } = await client.query<Group>(
@@ -84,13 +96,15 @@ export function withCurrentGroup<T>(
     if (!group) throw new NotFoundError();
     const {
       rows: [membership],
-    } = await client.query<ActorMembership>(
-      `SELECT ${membershipColumns} FROM group_members
+    } = await client.query<ActorMembership & { ended: boolean }>(
+      `SELECT ${membershipColumns}, statement_timestamp() >= $4 AS ended FROM group_members
        WHERE id = $1 AND group_id = $2 AND user_id = $3 AND ${currentStatuses}
        ${memberLock}`,
-      [member.id, groupId, actor.user.id],
+      [member.id, groupId, actor.user.id, group.ends_at],
     );
     if (!membership) throw new ForbiddenError();
+    if (membership.ended)
+      throw new ConflictError({ message: "O grupo já terminou." });
     return run(client, { user: actor.user, membership }, group);
   });
 }
@@ -101,6 +115,7 @@ async function join(
   userId: string,
   role: ActorMembership["role"],
 ) {
+  await closeExpiredGroups(client, userId);
   const {
     rows: [member],
   } = await client.query<ActorMembership>(

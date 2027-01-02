@@ -177,11 +177,26 @@ describe("SMART goals APIs", () => {
       ).status,
     ).toBe(400);
 
+    const anchorPath = `${path}/goals/${anaAnchorId}`;
+    for (const change of [
+      { title: "Outro objetivo" },
+      { unit: "metros" },
+      {
+        deadline_at: new Date(Date.now() + 86400000 * 3)
+          .toISOString()
+          .slice(0, 10),
+      },
+    ]) {
+      expect((await req(ana, anchorPath, "PATCH", change)).status).toBe(409);
+    }
     // Toggle why_is_public and update private_notes
     expect(
       (
         await req(ana, `${path}/goals/${anaAnchorId}`, "PATCH", {
           why_is_public: true,
+          title: anaOwn.title,
+          deadline_at: anaOwn.deadline_at.slice(0, 10),
+          unit: anaOwn.unit,
           private_notes: "Nova anotação particular",
         })
       ).status,
@@ -231,6 +246,18 @@ describe("SMART goals APIs", () => {
       (g: { status: string; is_anchor: boolean }) =>
         g.status === "active" && !g.is_anchor,
     );
+    const secondaryPath = `${path}/goals/${activeSecondary.id}`;
+    expect(
+      (await req(ana, secondaryPath, "PATCH", { title: "Novo título" })).status,
+    ).toBe(200);
+    expect(
+      (
+        await req(ana, secondaryPath, "PATCH", {
+          is_anchor: true,
+          title: "Outro título",
+        })
+      ).status,
+    ).toBe(409);
     const promoted = await req(
       ana,
       `${path}/goals/${activeSecondary.id}`,
@@ -239,6 +266,9 @@ describe("SMART goals APIs", () => {
     );
     expect(promoted.status).toBe(200);
     expect((await promoted.json()).goal.is_anchor).toBe(true);
+    expect(
+      (await req(ana, secondaryPath, "PATCH", { unit: "horas" })).status,
+    ).toBe(409);
 
     // Archiving the last active goal (secondary after completing anchor) is rejected with 409
     const biaSec = await (

@@ -228,6 +228,10 @@ export async function findOneValidByToken(
         INNER JOIN users u ON u.id = s.user_id
         LEFT JOIN group_members m ON m.user_id = u.id
           AND m.status IN ('preparing', 'active')
+          AND EXISTS (
+            SELECT 1 FROM groups g WHERE g.id = m.group_id
+              AND g.status IN ('draft', 'active') AND g.ends_at > statement_timestamp()
+          )
         WHERE s.token_hash = $1
           AND s.expires_at > statement_timestamp()
         LIMIT 1;

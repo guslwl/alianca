@@ -1,7 +1,6 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import database, { type QueryExecutor } from "@/infra/database";
-import { sendHelpRequestEmail } from "@/infra/email";
-import { getAuthEnv } from "@/infra/env";
+import type { QueryExecutor } from "@/infra/database";
 import {
   ConflictError,
   ForbiddenError,
@@ -18,6 +17,7 @@ import {
 import { getCycleForGroup, type CycleRow } from "@/models/cycle";
 import { numericAmount, toNumber } from "@/models/goal";
 import { withCurrentGroup, type MemberActor } from "@/models/group";
+import { dispatchOutbox, enqueueOutboxItems } from "@/models/outbox";
 import { requiredText } from "@/models/validation";
 
 const milestoneIds = z
@@ -118,15 +118,6 @@ interface CheckInEntryRow {
   next_14_days: string | null;
   requested_help: boolean;
   help_notified_at: Date | null;
-}
-
-interface HelpDispatchJob {
-  cycleId: string;
-  memberId: string;
-  requesterName: string;
-  groupName: string;
-  entryIds: string[];
-  recipientEmails: string[];
 }
 
 const checkInColumns =
@@ -349,67 +340,28 @@ function planMilestoneDiff(
   return { toUncheck, toCheck };
 }
 
-async function dispatchHelpEmails(job: HelpDispatchJob | null) {
-  if (!job || job.recipientEmails.length === 0 || job.entryIds.length === 0) {
-    return;
-  }
-
-  const { origin } = getAuthEnv();
-  const muralUrl = `${origin}/mural`;
-  const keySuffix = [...job.entryIds].sort().join(",");
-
-  const results = await Promise.allSettled(
-    job.recipientEmails.map((to) =>
-      sendHelpRequestEmail({
-        to,
-        requesterName: job.requesterName,
-        groupName: job.groupName,
-        muralUrl,
-        idempotencyKey: `help:${job.cycleId}:${job.memberId}:${keySuffix}:${to}`,
-      }),
-    ),
-  );
-
-  let succeeded = 0;
-  for (const outcome of results) {
-    if (outcome.status === "fulfilled") {
-      succeeded += 1;
-    } else {
-      console.error(
-        "Help request email delivery failed",
-        outcome.reason instanceof Error ? outcome.reason.name : "UnknownError",
-      );
-    }
-  }
-
-  // If every delivery failed (e.g. transient provider outage), release the flag
-  // so a subsequent edit or retry can notify the group.
-  if (succeeded === 0) {
-    await database
-      .query({
-        text: `UPDATE check_in_entries
-               SET help_notified_at = NULL
-               WHERE id = ANY($1::uuid[])`,
-        values: [job.entryIds],
-      })
-      .catch(() => {});
-  }
-}
-
-async function collectPeerEmails(
+async function collectPeerRecipients(
   client: QueryExecutor,
   groupId: string,
   excludeMemberId: string,
-): Promise<string[]> {
-  const { rows } = await client.query<{ email: string }>(
-    `SELECT u.email
+): Promise<Array<{ memberId: string; userId: string; email: string }>> {
+  const { rows } = await client.query<{
+    id: string;
+    user_id: string;
+    email: string;
+  }>(
+    `SELECT m.id, m.user_id, u.email
      FROM group_members m
      JOIN users u ON u.id = m.user_id
      WHERE m.group_id = $1 AND m.status = 'active' AND m.id <> $2
      ORDER BY m.joined_at ASC, m.id ASC`,
     [groupId, excludeMemberId],
   );
-  return rows.map((row) => row.email);
+  return rows.map((row) => ({
+    memberId: row.id,
+    userId: row.user_id,
+    email: row.email,
+  }));
 }
 
 export function getCheckInForm(
@@ -608,7 +560,7 @@ async function saveCheckIn(
   input: z.infer<typeof submitCheckInSchema>,
   mode: "create" | "edit",
 ) {
-  let helpJob: HelpDispatchJob | null = null;
+  let enqueuedHelpIds: string[] = [];
 
   const result = await withCurrentGroup(
     actor,
@@ -926,18 +878,32 @@ async function saveCheckIn(
       }
 
       if (newHelpEntryIds.length > 0) {
-        helpJob = {
-          cycleId: cycle.id,
-          memberId: current.membership.id,
-          requesterName: current.user.name ?? "Alguém do grupo",
-          groupName: group.name,
-          entryIds: newHelpEntryIds,
-          recipientEmails: await collectPeerEmails(
+        const recipients = await collectPeerRecipients(
+          client,
+          groupId,
+          current.membership.id,
+        );
+        if (recipients.length > 0) {
+          const batchHash = createHash("sha256")
+            .update([...newHelpEntryIds].sort().join(","))
+            .digest("hex")
+            .slice(0, 16);
+          const requesterName = current.user.name?.trim() ?? "";
+          enqueuedHelpIds = await enqueueOutboxItems(
             client,
-            groupId,
-            current.membership.id,
-          ),
-        };
+            recipients.map((peer) => ({
+              dedupeKey: `help:${cycle.id}:${batchHash}:${peer.userId}`,
+              toEmail: peer.email,
+              eventType: "help_request",
+              cycleId: cycle.id,
+              recipientMemberId: peer.memberId,
+              payload: {
+                requester_name: requesterName,
+                group_name: group.name,
+              },
+            })),
+          );
+        }
       }
 
       const uncheckedSet = new Set(toUncheck);
@@ -977,7 +943,19 @@ async function saveCheckIn(
     },
   );
 
-  await dispatchHelpEmails(helpJob);
+  if (enqueuedHelpIds.length > 0) {
+    try {
+      await dispatchOutbox({
+        deadlineMs: Date.now() + 8_000,
+        onlyIds: enqueuedHelpIds,
+      });
+    } catch (error) {
+      console.error(
+        "Help request outbox dispatch failed",
+        error instanceof Error ? error.name : "UnknownError",
+      );
+    }
+  }
   return result;
 }
 
