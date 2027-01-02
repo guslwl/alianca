@@ -200,6 +200,7 @@ export class AccountSwitchRequired extends ConflictError {
 export async function findOneValidByToken(
   rawToken: string,
   client?: QueryExecutor,
+  { renew = true } = {},
 ): Promise<ValidSessionResult | null> {
   if (!rawToken.trim()) {
     return null;
@@ -244,7 +245,7 @@ export async function findOneValidByToken(
   let row = (await read()).rows[0];
   if (!row) return null;
   let renewed = false;
-  if (row.needs_renewal) {
+  if (renew && row.needs_renewal) {
     // Check wall time after acquiring the lock, even if we waited for a
     // concurrent logout or renewal. A statement snapshot alone is stale here.
     const updated = await database.query<{ expires_at: Date }>(

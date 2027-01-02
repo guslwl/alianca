@@ -395,38 +395,51 @@ async function resolvePeerCycleProjection(
   };
 }
 
-export function listGroupGoals(
+export async function listGroupGoals(
   actor: AuthenticatedActor,
   groupId: string,
   memberId?: string,
 ) {
-  return withCurrentGroup(actor, groupId, "read", async (client, current) => {
-    assertCan(current, "read:group", { groupId });
+  const { goals } = await getGoalsWithGroup(actor, groupId, memberId);
+  return { goals };
+}
 
-    if (memberId) {
-      const {
-        rows: [member],
-      } = await client.query<{ id: string }>(
-        `SELECT id FROM group_members
+export function getGoalsWithGroup(
+  actor: AuthenticatedActor,
+  groupId: string,
+  memberId?: string,
+) {
+  return withCurrentGroup(
+    actor,
+    groupId,
+    "read",
+    async (client, current, group) => {
+      assertCan(current, "read:group", { groupId });
+
+      if (memberId) {
+        const {
+          rows: [member],
+        } = await client.query<{ id: string }>(
+          `SELECT id FROM group_members
          WHERE id = $1 AND group_id = $2 AND status = 'active'`,
-        [memberId, groupId],
-      );
-      if (!member) {
-        throw new NotFoundError({ message: "Integrante não encontrado." });
-      }
-    }
-
-    const ownOnly = memberId === current.membership.id;
-    const { cycleProjection, veiledForPeers } = ownOnly
-      ? { cycleProjection: undefined, veiledForPeers: false }
-      : await resolvePeerCycleProjection(
-          client,
-          groupId,
-          current.membership.id,
+          [memberId, groupId],
         );
+        if (!member) {
+          throw new NotFoundError({ message: "Integrante não encontrado." });
+        }
+      }
 
-    const { rows } = await client.query<GoalDbRow>(
-      `SELECT ${goalSelectColumns("$2", "$4")}
+      const ownOnly = memberId === current.membership.id;
+      const { cycleProjection, veiledForPeers } = ownOnly
+        ? { cycleProjection: undefined, veiledForPeers: false }
+        : await resolvePeerCycleProjection(
+            client,
+            groupId,
+            current.membership.id,
+          );
+
+      const { rows } = await client.query<GoalDbRow>(
+        `SELECT ${goalSelectColumns("$2", "$4")}
        FROM goals g
        JOIN group_members m ON m.id = g.group_member_id
        WHERE m.group_id = $1
@@ -440,13 +453,16 @@ export function listGroupGoals(
                   ELSE 0
                 END,
                 g.created_at ASC, g.id ASC`,
-      [groupId, current.membership.id, memberId ?? null, veiledForPeers],
-    );
+        [groupId, current.membership.id, memberId ?? null, veiledForPeers],
+      );
 
-    return {
-      goals: await hydrateGoals(client, current, rows, cycleProjection),
-    };
-  });
+      return {
+        group,
+        ended: group.ends_at.getTime() <= Date.now(),
+        goals: await hydrateGoals(client, current, rows, cycleProjection),
+      };
+    },
+  );
 }
 
 export function getGoal(
