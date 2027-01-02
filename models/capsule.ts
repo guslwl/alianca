@@ -29,6 +29,25 @@ interface CapsuleDbRow {
   now: Date;
 }
 
+export async function listOwnCapsules(actor: AuthenticatedActor) {
+  const { rows } = await database.query<{
+    id: string;
+    name: string;
+    timezone: string;
+  }>({
+    text: `SELECT g.id, g.name, g.timezone
+           FROM groups g
+           WHERE EXISTS (
+             SELECT 1 FROM group_members m
+             WHERE m.group_id = g.id AND m.user_id = $1
+               AND m.letter_sealed_at IS NOT NULL
+           )
+           ORDER BY (g.id = $2) DESC, g.ends_at DESC, g.id`,
+    values: [actor.user.id, actor.membership?.groupId ?? null],
+  });
+  return rows;
+}
+
 export async function getCapsule(
   actor: AuthenticatedActor,
   groupId: string,

@@ -1,0 +1,22 @@
+.letter {
+  text-align: center;
+  padding: 20px 0 28px;
+  border-bottom: 1px solid var(--line);
+}
+.letter p {
+  margin: 8px auto 0;
+  max-width: 38ch;
+}
+.envelope {
+  display: block;
+  margin: 0 auto 26px;
+  width: min(90%, 310px);
+}
+.writing {
+  margin-top: 20px;
+  text-align: left;
+  font:
+    400 1.125rem/1.7 var(--newsreader),
+    serif;
+  white-space: pre-wrap;
+}
