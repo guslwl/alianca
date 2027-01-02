@@ -1,3 +1,4 @@
+import { LinkStatus } from "./LinkStatus";
 import Link from "next/link";
 import styles from "./ui.module.css";
 
@@ -44,6 +45,7 @@ export function Navigation({
             <path d={path} />
           </svg>
           {name}
+          <LinkStatus />
         </Link>
       ))}
     </nav>

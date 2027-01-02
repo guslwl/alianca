@@ -73,6 +73,7 @@ export type AuthorizationRequest =
     ]
   | [
       feature:
+        | "archive:member"
         | "start:group"
         | "cancel:group"
         | "rotate:invite_code"
@@ -201,6 +202,12 @@ export function can(
   switch (feature) {
     case "complete:onboarding":
       return membership.status === "preparing";
+    case "archive:member":
+      return (
+        active &&
+        membership.role === "owner" &&
+        (resource.groupStatus === "active" || resource.groupStatus === "draft")
+      );
     case "start:group":
     case "cancel:group":
       return membership.role === "owner" && resource.groupStatus === "draft";
