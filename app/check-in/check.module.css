@@ -1,0 +1,53 @@
+.memo {
+  background: var(--subtle);
+  padding: 16px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+}
+.memo strong {
+  color: var(--accent);
+  font-size: 0.875rem;
+}
+.memo div {
+  margin-top: 6px;
+  font:
+    400 1.15rem/1.45 var(--newsreader),
+    serif;
+}
+.choices {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.choices button[aria-pressed] {
+  background: var(--subtle);
+  color: var(--ink);
+  font-size: 0.875rem;
+  padding: 6px 2px;
+  min-height: 44px;
+}
+.choices button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.choices button[disabled] {
+  cursor: not-allowed;
+}
+@media (max-width: 385px) {
+  .choices {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+.row {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.row button[class] {
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+  padding-inline: 0;
+}
+.row p {
+  white-space: pre-wrap;
+}

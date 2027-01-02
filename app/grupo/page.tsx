@@ -150,6 +150,11 @@ async function content(
           ? `${ready} de ${members.length} com a preparação concluída`
           : `${members.length} de 8 vagas ocupadas`}
       </p>
+      {!draft && (
+        <Link href="/check-in" prefetch={false}>
+          Meu check-in
+        </Link>
+      )}
       <ul className={styles.people}>
         {members.map((m) => {
           const goal = anchors.find((g) => g.group_member_id === m.id);
