@@ -366,3 +366,72 @@ export function leaveGroup(actor: AuthenticatedActor, groupId: string) {
     return { ok: true };
   });
 }
+// Shared by the owner's screen and the mutation. An eligible check-in after
+// the two missed windows cancels the suggestion, even during the grace period.
+const inactiveMemberSQL = `m.role='member' AND (
+ (m.status='preparing' AND m.joined_at <= statement_timestamp()-interval '7 days')
+ OR (m.status='active' AND (
+   SELECT count(*)=2 AND bool_and(NOT EXISTS (
+     SELECT 1 FROM check_ins ci JOIN check_in_cycles c ON c.id=ci.cycle_id
+      WHERE ci.group_member_id=m.id AND c.cycle_number>=recent.cycle_number
+   ))
+   FROM (
+     SELECT cycle_number FROM check_in_cycles
+     WHERE group_id=m.group_id AND cycle_number >= m.first_eligible_cycle_number
+       AND grace_ends_at<=statement_timestamp()
+     ORDER BY cycle_number DESC LIMIT 2
+   ) recent
+ ))
+)`;
+
+export function inactiveMembers(actor: AuthenticatedActor, groupId: string) {
+  return withCurrentGroup(
+    actor,
+    groupId,
+    "read",
+    async (client, current, group) => {
+      assertCan(current, "archive:member", {
+        groupId,
+        groupStatus: group.status,
+      });
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT m.id FROM group_members m WHERE m.group_id=$1 AND statement_timestamp()<$2 AND ${inactiveMemberSQL}`,
+        [groupId, group.ends_at],
+      );
+      return rows.map((m) => m.id);
+    },
+  );
+}
+
+export function archiveMember(
+  actor: AuthenticatedActor,
+  groupId: string,
+  memberId: string,
+) {
+  return withCurrentGroup(
+    actor,
+    groupId,
+    "write",
+    async (client, current, group) => {
+      assertCan(current, "archive:member", {
+        groupId,
+        groupStatus: group.status,
+      });
+      const result = await client.query(
+        `UPDATE group_members m SET status='archived',left_at=statement_timestamp()
+     WHERE m.group_id=$1 AND m.id=$2 AND statement_timestamp()<$3 AND ${inactiveMemberSQL}`,
+        [groupId, memberId, group.ends_at],
+      );
+      if (!result.rowCount)
+        throw new ConflictError({
+          message:
+            "Este integrante não está disponível para arquivamento. Atualize o grupo.",
+        });
+      await client.query("UPDATE groups SET invite_code=$2 WHERE id=$1", [
+        groupId,
+        newInviteCode(),
+      ]);
+      return { ok: true };
+    },
+  );
+}

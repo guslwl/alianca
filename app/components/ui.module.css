@@ -335,7 +335,7 @@
   padding: 0;
   margin: 26px 0;
 }
-.people li {
+.people > li {
   padding: 18px 0;
   border-top: 1px solid var(--line);
 }
@@ -346,7 +346,7 @@
 .people p {
   margin: 6px 0;
 }
-.people li > span {
+.people > li > span {
   font-size: 0.9rem;
   color: var(--accent);
 }
@@ -363,6 +363,8 @@
   color: var(--danger);
 }
 .navigation {
+  font-family: var(--font-sans), sans-serif;
+  line-height: 1.5;
   position: fixed;
   inset: auto 0 0;
   z-index: 10;
@@ -403,4 +405,23 @@
 .publicGoals summary {
   color: var(--accent);
   min-height: 44px;
+}
+.page .pending {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  text-align: center;
+  padding: 6px;
+  background: var(--surface);
+  font-size: 0.875rem;
+}
+@media (max-width: 360px) {
+  .header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .header .brand {
+    font-size: 1.35rem;
+  }
 }

@@ -1,3 +1,6 @@
+import { pendingDeletion } from "@/models/deletion-request";
+import { LocalTime } from "@/app/components/LocalTime";
+import { inactiveMembers } from "@/models/group";
 import { Navigation } from "@/app/components/Navigation";
 import { GoalHistory } from "@/app/components/GoalHistory";
 import Link from "next/link";
@@ -131,10 +134,11 @@ async function content(
       </>
     );
   }
-  const [{ group, members }, { goals }, events] = await Promise.all([
+  const [{ group, members }, { goals }, events, inactive] = await Promise.all([
     getGroup(actor, groupId),
     listGroupGoals(actor, groupId),
     listGoalEvents(actor, groupId, "group"),
+    member.role === "owner" ? inactiveMembers(actor, groupId) : null,
   ]);
   const ready = members.filter((m) => m.status === "active").length;
   const draft = group.status === "draft";
@@ -209,6 +213,25 @@ async function content(
                   )}
                 </details>
               )}
+              {owner && inactive?.includes(m.id) && (
+                <>
+                  <p>
+                    {m.status === "preparing"
+                      ? "Preparação pendente há pelo menos sete dias."
+                      : "Duas quinzenas consecutivas sem check-in."}
+                  </p>
+                  <Action
+                    path={"groups/" + groupId + "/members/" + m.id}
+                    remove
+                    label="Arquivar integrante"
+                    confirmation={
+                      "Arquivar " +
+                      (m.name ?? "este integrante") +
+                      "? A pessoa perderá o acesso ao grupo, a vaga será liberada e o convite mudará. A carta continuará disponível na data prevista."
+                    }
+                  />
+                </>
+              )}
             </li>
           );
         })}
@@ -252,7 +275,11 @@ async function content(
 export default async function GroupPage({
   searchParams,
 }: {
-  searchParams: Promise<{ convite?: string | string[]; novo?: string }>;
+  searchParams: Promise<{
+    convite?: string | string[];
+    novo?: string;
+    conta?: string;
+  }>;
 }) {
   const [actor, params] = await Promise.all([readActor(), searchParams]);
   const code =
@@ -270,6 +297,7 @@ export default async function GroupPage({
           : "/grupo";
     redirect("/login?redirect_to=" + encodeURIComponent(dest));
   }
+  const requested = await pendingDeletion(actor);
   const conflict = code !== undefined && actor.membership;
   return (
     <main className={styles.page}>
@@ -295,6 +323,36 @@ export default async function GroupPage({
           </p>
         )}
         {await content(actor, code, params.novo === "1")}
+        <details id="conta" open={params.conta === "1"}>
+          <summary>Minha conta</summary>
+          <p>{actor.user.email}</p>
+          {requested ? (
+            <>
+              <p role="status">
+                Exclusão solicitada em <LocalTime date={requested} />. O pedido
+                aguarda análise manual.
+              </p>
+              <Action
+                path="user/deletion-request"
+                remove
+                label="Cancelar solicitação"
+                confirmation="Cancelar o pedido de exclusão e manter a conta?"
+              />
+            </>
+          ) : (
+            <>
+              <p>
+                Você pode solicitar a exclusão da conta. A equipe analisará o
+                pedido antes de apagar os dados.
+              </p>
+              <Action
+                path="user/deletion-request"
+                label="Solicitar exclusão da conta"
+                confirmation="Registrar o pedido de exclusão da sua conta, cartas e notas pessoais? Você poderá cancelá-lo enquanto aguarda análise."
+              />
+            </>
+          )}
+        </details>
       </div>
     </main>
   );

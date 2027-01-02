@@ -36,6 +36,11 @@ export function useGroupRequest() {
         setPending(false);
         return;
       }
+      if (path === "user/deletion-request") {
+        window.history.replaceState(null, "", "/grupo?conta=1#conta");
+        window.location.reload();
+        return;
+      }
       window.location.replace(path === "sessions" ? "/login" : "/grupo");
     } catch {
       setPending(false);

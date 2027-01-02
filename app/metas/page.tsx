@@ -124,9 +124,9 @@ export default async function GoalsPage({
             </svg>
           </Link>
           <Link href="/grupo">{group.name}</Link>
-          <Navigation active="metas" />
           <span className={styles.avatar}>{initials}</span>
         </header>
+        <Navigation active="metas" />
         <div className={styles.heading}>
           <h1>{create ? "Nova meta" : "Minhas metas"}</h1>
           {canCreate && (
