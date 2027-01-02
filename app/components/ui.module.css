@@ -267,3 +267,97 @@
     padding-top: 56px;
   }
 }
+
+.page [hidden] {
+  display: none;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font:
+    500 1.7rem var(--newsreader),
+    serif;
+  letter-spacing: -0.035em;
+}
+.page h2 {
+  font:
+    500 1.5rem/1.25 var(--newsreader),
+    serif;
+  margin: 18px 0 0;
+}
+.page p {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.page [role="alert"] {
+  color: var(--danger);
+}
+.header .textButton {
+  font:
+    600 0.875rem var(--font-sans),
+    sans-serif;
+  color: var(--muted);
+  padding: 0;
+}
+.access {
+  max-width: 29rem;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(64px, 13dvh, 160px);
+  padding: clamp(28px, 6dvh, 72px) 24px;
+}
+.stack,
+.wizard {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.stack p,
+.wizard p,
+.wizard .heading {
+  margin: 0;
+}
+.page .primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: 12px;
+  min-height: 52px;
+  margin-top: 12px;
+}
+.groupName {
+  margin: 32px 0 12px;
+}
+.people {
+  list-style: none;
+  padding: 0;
+  margin: 26px 0;
+}
+.people li {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.people strong {
+  font-size: 1.04rem;
+  color: var(--ink);
+}
+.people p {
+  margin: 6px 0;
+}
+.people li > span {
+  font-size: 0.9rem;
+  color: var(--accent);
+}
+.page .letter {
+  font:
+    400 1.18rem/1.65 var(--newsreader),
+    serif;
+  background: var(--subtle);
+}
+.bottom {
+  margin-top: 24px;
+}
+.bottom .textButton {
+  color: var(--danger);
+}

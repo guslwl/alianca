@@ -1,17 +1,10 @@
-import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Newsreader } from "next/font/google";
-import session from "@/models/session";
+import { readActor } from "@/app/readActor";
 import { getGoalsWithGroup } from "@/models/goal";
 import GoalForm from "./GoalForm";
-import styles from "./metas.module.css";
+import styles from "../components/ui.module.css";
 
-const serif = Newsreader({
-  subsets: ["latin"],
-  weight: "500",
-  variable: "--newsreader",
-});
 export const metadata = { title: "Minhas metas | Aliança" };
 
 type Goal = Extract<
@@ -70,18 +63,12 @@ export default async function GoalsPage({
 }: {
   searchParams: Promise<{ nova?: string }>;
 }) {
-  const token = session.extractSessionTokenFromCookieHeader(
-    (await headers()).get("cookie"),
-  );
-  // Only route handlers can renew the corresponding browser cookie.
-  const actor =
-    token &&
-    (await session.findOneValidByToken(token, undefined, { renew: false }));
+  const actor = await readActor();
   if (!actor) redirect("/login?redirect_to=/metas");
   const member = actor.membership;
   if (member?.status !== "active")
     return (
-      <main className={`${styles.page} ${serif.variable}`}>
+      <main className={styles.page}>
         <section className={styles.content}>
           <h1>Minhas metas</h1>
           <p>
@@ -89,7 +76,7 @@ export default async function GoalsPage({
               ? "Conclua sua entrada no grupo para acessar as metas."
               : "Você ainda não participa de um grupo. Abra o convite enviado pela pessoa responsável."}
           </p>
-          <Link href="/">Voltar ao início</Link>
+          <Link href="/grupo">Acessar grupo</Link>
         </section>
       </main>
     );
@@ -111,10 +98,10 @@ export default async function GoalsPage({
     .join("")
     .toUpperCase();
   return (
-    <main className={`${styles.page} ${serif.variable}`}>
+    <main className={styles.page}>
       <div className={styles.content}>
         <header className={styles.header}>
-          <Link href="/" aria-label="Aliança, início">
+          <Link href="/grupo" aria-label="Voltar ao grupo">
             <svg
               aria-hidden="true"
               width="38"
@@ -127,7 +114,7 @@ export default async function GoalsPage({
               <circle cx="34" cy="18" r="15" stroke="currentColor" />
             </svg>
           </Link>
-          <span>{group.name}</span>
+          <Link href="/grupo">{group.name}</Link>
           <span className={styles.avatar}>{initials}</span>
         </header>
         <div className={styles.heading}>
